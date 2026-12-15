@@ -5,6 +5,35 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.1] - 2026-12-15
+
+### Fixed
+
+- `-c enable_mantle=false` (and `ENABLE_MANTLE=false make deploy`) now removes the
+  `bedrock-mantle:CreateInference` grant. The string `false` used to be read as true.
+- `create_model_config.py` derives the model-card burndown for Claude Fable 5 (5x, was 10x) and
+  Claude Mythos 5.x (2.5x, was 10x) on the runtime backend.
+- The `inspect-*` make targets default to `nova-2-lite`. The old default, `opus`, is not an alias
+  and found no config.
+- `make create-config` no longer passes `--counter-shards` or `--max-burst-multiplier`, which the
+  script does not accept.
+
+### Removed
+
+- The Claude Sonnet 5.5 and Opus 5.5 TPM values in `DOCUMENTED_QUOTA_DEFAULTS`. They were one
+  account's quotas. Their TPM now comes from your quota cache (`make refresh-quotas`) or `TPM=`.
+- `make set-capacity`, `make get-capacity` and `scripts/update_burst_capacity.py`. They wrote a
+  Lambda environment variable that nothing reads. Rerun `make create-config` with
+  `BURST_CAPACITY=<n>` instead.
+
+### Documentation
+
+- Corrected the README results caveats, the runbook, the cost model (rebuilt from a live
+  measurement of about $66 to $72 per million requests), the configuration and invoke API guides,
+  the testing results, `SECURITY.md` and `CONTRIBUTING.md` against the code.
+- Marked the ADRs, design notes and the 2026-03 hardening plan with their current status.
+- `make clean` warns that it deletes queued requests and status records.
+
 ## [1.2.0] - 2026-12-15
 
 ### Changed
@@ -110,6 +139,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Bedrock that queues overflow and drains it at each model's RPM/TPM pace, built on API Gateway,
   Step Functions, Lambda and DynamoDB and deployed with the AWS CDK.
 
+[1.2.1]: https://github.com/aws-samples/sample-traffic-shaping-for-amazon-bedrock/compare/1.2.0...1.2.1
 [1.2.0]: https://github.com/aws-samples/sample-traffic-shaping-for-amazon-bedrock/compare/1.1.0...1.2.0
 [1.1.0]: https://github.com/aws-samples/sample-traffic-shaping-for-amazon-bedrock/compare/1.0.0...1.1.0
 [1.0.0]: https://github.com/aws-samples/sample-traffic-shaping-for-amazon-bedrock/releases/tag/1.0.0
