@@ -9,8 +9,6 @@ infrastructure change must pass before it can be called "done."
 - **Drive everything through `make`.** All build, deploy, test, and inspection operations have a
   `make` target. Run `make help` for the full list. Prefer the target over a raw script or ad-hoc
   AWS CLI call — the targets encode the correct flags, environment, and ordering.
-- **Run one command at a time.** Don't chain `make` targets; it keeps output readable and makes
-  failures easy to attribute.
 - **Small, focused changes.** One logical change per pull request. Infrastructure, Lambda logic,
   test scripts, and docs can move independently.
 
@@ -18,7 +16,7 @@ infrastructure change must pass before it can be called "done."
 
 Requirements:
 
-- Python 3.10+ (the CDK app and Lambdas target 3.9+; use 3.10+ for development)
+- Python 3.10 or later for development. The Lambdas run on Python 3.13.
 - Node.js 18+ (for the AWS CDK CLI)
 - The AWS CDK CLI, at or above the minimum in the
   [README prerequisites table](README.md#prerequisites). The floor is set by the
@@ -86,8 +84,7 @@ Load, soak, and multi-model tests run against a live stack via `make` (`make tes
 `make test-budget-manager`, `make test-direct-bedrock`, `make soak-test`, `make test-multi-model`).
 **These are dev sanity checks, not a results source.** Authoritative results come from load testing
 against a deployed stack — see [`docs/testing/README.md`](docs/testing/README.md) for the
-methodology, the honesty gate (score on the reconciled outcome, never the HTTP `200`), and how to
-reproduce a run.
+methodology (score on the reconciled outcome, never the HTTP `200`) and how to reproduce a run.
 
 ## CDK security gate (cdk-nag) — mandatory
 
@@ -100,15 +97,14 @@ the synth** — this is a shift-left gate that stops insecure config before depl
 
 ```bash
 make deploy         # deploy runs synth first; synth fails on any unsuppressed finding
-# or synth directly from the app entry:
-cd infrastructure && cdk synth
+# or synth directly, from the repo root (where cdk.json lives):
+cdk synth
 ```
 
 Rules for suppressions:
 
-- **Pin `cdk-nag` to an exact 2.x version** (`requirements.txt` uses `==2.38.2`; it must stay below
-  `3.0`). Version 3.x removed the `NagSuppressions` API in favor of a CDK-native path that needs a
-  newer `aws-cdk-lib` than this stack targets.
+- **Pin `cdk-nag` to an exact 2.x version** (`requirements.txt` uses `==2.38.2`). cdk-nag 3.x does
+  not work with the `aws-cdk-lib` 2.x this stack pins.
 - **Suppress only through the shared helper** in `infrastructure/nag_suppressions.py`, never raw
   `NagSuppressions`. The helper enforces a real, non-placeholder justification per waiver — empty,
   `TODO`, or `TBD` reasons are rejected.
@@ -127,8 +123,7 @@ Rules for suppressions:
 - **No secrets in code.** All authentication is via IAM roles. Do not commit account IDs, real API
   hostnames, credentials, or customer data — public examples use the placeholder account
   `111122223333` and API host `XXXXXXXXXX`.
-- **Docs are markdown.** Keep line intent readable; put load-test numbers only where the campaign
-  docs say they belong (see the "one rule" in the testing index).
+- **Docs are markdown.** Put load-test numbers only where the testing index says they belong.
 
 ## Pull request expectations
 

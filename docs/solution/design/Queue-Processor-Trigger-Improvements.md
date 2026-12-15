@@ -1,5 +1,7 @@
 # Queue Processor Trigger Improvements
 
+**Status:** heartbeat locks and event-driven triggering shipped. Multi-processor slots were not used; one locked drainer per model is the current design ([architecture.md](../architecture.md) §6).
+
 ## Overview
 
 This document outlines the improved queue processor architecture with heartbeat-based locks, multiple processor support, and intelligent triggering strategies.

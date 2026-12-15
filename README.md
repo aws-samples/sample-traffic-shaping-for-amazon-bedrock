@@ -1,13 +1,13 @@
 # Bedrock Traffic Shaper
 
 A distributed, semaphore-style rate limiter for **Amazon Bedrock**, built entirely on AWS-native
-services (API Gateway, Step Functions, Lambda, DynamoDB, EventBridge, S3, SQS, KMS). When a burst of requests exceeds a model's quota, the shaper **queues the overflow and drains it at the model's RPM/TPM pace** instead of rejecting it — trading latency for reliability so asynchronous GenAI workloads stop losing requests to throttling. Every request resolves to exactly one honest, client-readable terminal outcome.
+services (API Gateway, Step Functions, Lambda, DynamoDB, EventBridge, S3, SQS, KMS). When a burst of requests exceeds a model's quota, the shaper **queues the overflow and drains it at the model's RPM/TPM pace** (85% of quota by default) instead of rejecting it — trading latency for reliability so asynchronous GenAI workloads stop losing requests to throttling. Every request resolves to exactly one client-readable terminal outcome.
 
 **Background:** This project accompanies a two-part AWS Builder Center series. [Part 1 — *Managing Traffic Spikes with Amazon Bedrock: Why Traditional Retry Patterns Fail*](https://builder.aws.com/content/34CVjaGLlDJXGBUv15vR3dLnoy2/managing-traffic-spikes-with-amazon-bedrock-why-traditional-retry-patterns-fail-part-1) frames the problem this repository solves. [Part 2 — *Building a Resilient Inference Engine is Essential for GenAI Workloads*](https://builder.aws.com/content/3DgcVkGOGQWumJouGwVKKdP9yyW/building-a-resilient-inference-engine-is-essential-for-genai-workloads) is the narrative walkthrough with traffic-pattern scenarios and load-test results (local copy: [`docs/blog.md`](docs/blog.md)).
 
 ## The problem
 
-GenAI traffic is spiky: requests arrive in bursts, not at a steady rate. The usual answer is client-side retry logic — exponential backoff with jitter — which degrades under real load. Retries pile onto an already-throttled endpoint, amplify call volume, burn the quota legitimate requests need, and still drop a meaningful fraction of them. The failure is structural, not a tuning problem: every client reacts to the same `429` at the same moment.
+GenAI traffic is spiky: requests arrive in bursts, not at a steady rate. The usual answer is client-side retry logic — exponential backoff with jitter — which degrades under real load. Retries pile onto an already-throttled endpoint, amplify call volume, burn the quota legitimate requests need, and still drop a meaningful fraction of them. Tuning does not fix it: every client reacts to the same `429` at the same moment.
 
 ## The solution
 
@@ -18,7 +18,7 @@ rather than hammering a throttled endpoint. This suits **asynchronous workloads 
 
 ## Architecture
 
-![Traffic Shaper architecture — Ingress Security · Ingress &amp; Orchestration · Compute · State · Honest Outcomes](architecture/traffic-shaper-architecture-v2.png)
+![Traffic Shaper architecture — Ingress Security · Ingress &amp; Orchestration · Compute · State · Terminal Outcomes](architecture/traffic-shaper-architecture-v2.png)
 
 > **Editable source:** [`architecture/traffic-shaper-architecture-v2.drawio`](architecture/traffic-shaper-architecture-v2.drawio)
 > (open in [diagrams.net](https://app.diagrams.net)); an [SVG render](architecture/traffic-shaper-architecture-v2.svg) is also checked in.
@@ -32,13 +32,13 @@ A request flows through the system in the order below; the numbers map to the co
 4. **Budget Manager** admits against a sliding-window budget — under budget goes straight to Bedrock, over budget is enqueued.
 5. **Bedrock Processor** calls Bedrock, reconciles token estimates, writes the body to **S3**, records the terminal status in **DynamoDB**, and sends the SFN callback.
 6. **Queue Processor** drains the FIFO queue at the model's RPM/TPM pace for the enqueued overflow.
-7. **`GET /result/{request_id}`** (Result Lambda) returns the one honest terminal outcome (200 / 429 / 503 / 504).
+7. **`GET /result/{request_id}`** (Result Lambda) returns the request's terminal outcome (200 / 429 / 503 / 504).
 
 | # | Component | Role |
 |---|-----------|------|
 | 1 | **API Gateway (REST, regional)** | `POST /invoke` ingress (`AWS_IAM` / SigV4), integrated directly with Step Functions `StartExecution` — no Lambda proxy at the front door. `GET /result/{request_id}` is a separate Lambda-proxy poll endpoint. |
 | 2 | **WAFv2 web ACL (REGIONAL)** | Associated to the API Gateway `prod` stage. Per-tenant rate limit keyed on the `X-Tenant-ID` request header, plus a per-IP fallback limit. |
-| 3 | **Step Functions** | One Standard state machine per request (`ReserveBudget` → `Success`), using the `waitForTaskToken` callback pattern. 65-minute timeout; X-Ray tracing enabled. |
+| 3 | **Step Functions** | One Standard execution per request (`ReserveBudget` → `Success`), using the `waitForTaskToken` callback pattern. 65-minute timeout; X-Ray tracing enabled. |
 | 4 | **Budget Manager Lambda** | Admission gate — reads recent consumption over a sliding window and either admits (invokes Bedrock Processor) or enqueues the overflow. |
 | 5 | **Bedrock Processor Lambda** | Backend-aware Bedrock caller for both immediate and queued paths. Reconciles token estimates to actuals, persists the completion to S3, writes the terminal status, then sends the SFN callback. |
 | 6 | **Queue Processor Lambda** | Event-driven, single-owner (lock-guarded) background drain, paced to the model's RPM/TPM. |
@@ -47,7 +47,7 @@ A request flows through the system in the order below; the numbers map to the co
 | 9 | **S3 output bucket** | Holds inference completion bodies (customer-managed KMS, 2-day lifecycle expiry). The status item stores only an `output_ref`. |
 | 10 | **SQS DLQ** | Captures failed asynchronous Bedrock invocations for inspection. |
 | 11 | **Outcome Stream Lambda** | DynamoDB Streams handler; the single authoritative emitter of the `RequestOutcome` metric. |
-| 12 | **Finalizer Lambda** | EventBridge target on SFN status changes (`FAILED`/`TIMED_OUT`/`ABORTED`) — records an honest terminal outcome when no per-request writer committed one. |
+| 12 | **Finalizer Lambda** | EventBridge target on SFN status changes (`FAILED`/`TIMED_OUT`/`ABORTED`) — records a terminal outcome when no per-request writer committed one. |
 | 13 | **KMS CMK** | Customer-managed key encrypting the table, output bucket, DLQ, log groups, and Lambda environment. |
 
 Full walkthrough — schema, callback flow, sliding-window admission, and 429-vs-503 classification —
@@ -85,7 +85,7 @@ Every request resolves to exactly one terminal outcome, readable via `GET /resul
 | `jq` | any | Parses CDK outputs into `config.env`. |
 
 > **The CDK CLI minimum is not arbitrary — don't lower it.** `requirements.txt` pins
-> `aws-cdk-lib==2.266.0`, which emits cloud-assembly schema 54, and only CDK CLI 2.1139.0+ can read
+> `aws-cdk-lib==2.273.0`, which emits cloud-assembly schema 54, and only CDK CLI 2.1139.0+ can read
 > schema 54. An older CLI passes a naive version check and synthesizes cleanly, then fails at deploy
 > with `Cloud assembly schema version mismatch`. If you bump `aws-cdk-lib`, re-check
 > `MIN_CDK_VERSION` in `deploy.sh` and this table.
@@ -254,7 +254,10 @@ These changes apply on the next deploy with no flag set.
   `make create-starter-configs`, and cuts admitted output-heavy throughput by up to 8x. Pass
   `--burndown 1` to keep the old value.
 - The starter list adds Claude Sonnet 5.5 and Opus 5.5 on their `global.` profiles, so
-  `make create-starter-configs` writes two more configs.
+  `make create-starter-configs` writes two more configs. Their TPM comes from your quota cache
+  (`make refresh-quotas`) or `TPM=`; no quota value ships with the sample.
+- `ENABLE_MANTLE=false make deploy` (or `-c enable_mantle=false`) now removes the
+  `bedrock-mantle:CreateInference` grant. Before, the string `false` was read as true.
 
 ## Limitations and known constraints
 
@@ -263,7 +266,7 @@ These changes apply on the next deploy with no flag set.
   before the others' writes land. **Bounded over-admission is accepted by design**; any drift ages
   out within the `LONG_WINDOW_SECONDS` horizon (default **15 s**), which is the self-healing
   correctness horizon. When over-admission does reach Bedrock and throttles, the throttle surfaces
-  as an honest terminal `429` rather than being silently retried.
+  as a terminal `429` and is not retried.
 - **Input size cap.** Inputs ride in the Step Functions state (hard 256 KB limit, roughly 64K-100K
   tokens), so 200K-token prompts are not supported. Responses go to S3 and are not affected.
 - **Queued-request rate cap.** Each queued request costs one `DescribeExecution` call (soft quota,
@@ -314,49 +317,61 @@ Start at the **[documentation index](docs/README.md)**. Highlights:
 ## Testing
 
 Load and soak tests are driven through `make` (`make test-budget-manager`, `make test-direct-bedrock`,
-`make soak-test`, `make test-multi-model`). The authoritative methodology, results, and the honesty
-gate for interpreting success rates live in [`docs/testing/`](docs/testing/README.md) — read that
+`make soak-test`, `make test-multi-model`). The methodology, results, and the rules
+for interpreting success rates live in [`docs/testing/`](docs/testing/README.md) — read that
 index before quoting any number.
 
 ### Results: shaper vs. unshaped baseline under real overload
 
-Each model was driven **3–6× past its real Bedrock TPM quota** as a concurrent large-input burst
-(unique prompts, so prompt-cache reads don't hide the load), then the *identical* offered load was
-replayed through the shaper at a queue-only cap (0% burst / 85% queue / 15% buffer). A throttled
-(429) request is rejected before inference, so **it contributes zero tokens to effective TPM**.
+These results come from an earlier test campaign on a pre-December 2026 build. Its raw data isn't
+in this repository, and it hasn't been re-run against the current per-request dispatch gates. Each
+model was driven 3 to 6× past its real Bedrock TPM quota as a concurrent large-input burst (unique
+prompts). The identical offered load was then replayed through the shaper at a queue-only cap
+(0% burst / 85% queue / 15% buffer). A throttled (429) request is rejected before inference, so it
+contributes zero tokens to effective TPM.
 
-| Model (TPM quota) | Throttling: baseline → **shaper** | Latency p50: baseline → shaper | Result |
+| Model (TPM quota) | Throttling: baseline → shaper | Latency p50: baseline → shaper | Result |
 |---|---|---|---|
-| ~1M (small) | 13–16% → **27–43%** | ~1s → ~2–3 min | ✗ **worse** — batch-of-10 release too bursty for a tiny quota |
-| 2M | 42% → **8%** | ~4s → ~2.5 min | ✓ mostly removed |
-| 4M | 28–68% → **0–2%** | ~1s → ~2.5 min | ✓ eliminated |
-| 5–6M | 54–60% → **3–7%** | ~1s → ~2.5 min | ✓ eliminated / mostly removed |
-| 20M (×3 models) | 43–66% → **0–7%** | ~1s → ~2.4 min | ✓ eliminated |
-| 30M (largest) | 38% → **0%** | ~6s → ~2.5 min | ✓ eliminated |
+| ~1M (small) | 13 to 16% → 27 to 43% | ~1s → ~2 to 3 min | Worse in that build; not re-tested on current code |
+| 2M | 42% → 8% | ~4s → ~2.5 min | Mostly removed |
+| 4M | 28 to 68% → 0 to 2% | ~1s → ~2.5 min | Removed |
+| 5 to 6M | 54 to 60% → 3 to 7% | ~1s → ~2.5 min | Removed or mostly removed |
+| 20M (×3 models) | 43 to 66% → 0 to 7% | ~1s → ~2.4 min | Removed |
+| 30M (largest) | 38% → 0% | ~6s → ~2.5 min | Removed |
 
-**The story in one line:** on every quota-enforcing model from ~2M upward, the shaper takes heavy
-throttling (**up to ~68% of requests failing**) down to **0–8%**, converting would-be 429s into
-*completed* requests (e.g. at 30M quota, 1,390 → 2,019 completions from the same overload). It only
-backfires at ~1M, where its fixed batch release is itself too bursty for the small per-second budget.
-The trade everywhere is **latency**: shaped requests wait in the queue (~2–3 min under sustained
-overload) instead of failing instantly. The benefit grows with model size.
+From ~2M upward, the shaper cut throttling from as much as ~68% of requests to 0 to 8%, and the
+would-be 429s completed instead. At ~1M it did worse than no shaper, and that case hasn't been
+re-run. Latency is the price everywhere: shaped requests waited minutes in the queue instead of
+failing at once.
 
-> **⚠️ Read these caveats before quoting the numbers.**
-> - **Latency is the cost.** The shaper trades instant 429s for queue wait. Under sustained 3–6×
->   overload, end-to-end p50 is minutes; for latency-sensitive traffic this matters.
-> - **Not a free win below ~2M quota.** The fixed batch-of-10 queue release spikes over small
->   per-second budgets and can throttle *worse* than no shaper. Tune batch size for small quotas.
-> - **Prompt caching skews measurement.** Cached input tokens don't count toward TPM, and the
->   Converse `inputTokens` field excludes them (use `totalTokens`). Load tests must use unique
->   prompts, or the offered load is silently absorbed by the cache. (Nova auto-caches; Claude
->   caches only with an explicit checkpoint.)
-> - **"Effective TPM" here is served-token volume, not a rate.** Baseline bursts ran sub-minute;
->   the shaper drains over minutes — so higher shaper throughput means *more completed requests*,
->   not a higher instantaneous rate (it paces at/under its cap ≈ 0.8× quota).
-> - **This is a rate/throughput shaper, not a capacity multiplier.** It cannot exceed the real
->   quota; it only stops you burning requests on 429s up to it.
+### Caveats
 
-Per-model raw numbers (by model ID) are in `reports/` and [`docs/testing/`](docs/testing/README.md).
+- **Latency is the cost.** Queued requests wait instead of failing. In November 2026 runs on
+  Claude Sonnet 5 at 2× quota for 90 s, shaper p50 was 72 s and p95 127 s. At 4× quota, p50 was
+  about 130 s. Wait time grows with the size and length of the burst.
+- **Small quotas are the least-tested case.** The drainer reads up to `queue_batch_size` items
+  (default 10) per query. It sends each item only after it passes the RPM and token gates over
+  2 s and 60 s windows. With `queue_target_tpm` set, it also spaces sends evenly. Without it,
+  sends can still cluster inside each 2 s window. Test at your model's real quota before you rely
+  on the shaper at small quotas, and set `queue_target_tpm` to space dispatches evenly.
+- **Prompt caching changes what quota counts.** Bedrock charges quota as
+  `InputTokenCount + CacheWriteInputTokenCount + OutputTokenCount × burndown`. Cache-read tokens
+  don't count
+  ([how tokens are counted](https://docs.aws.amazon.com/bedrock/latest/userguide/quotas-token-burndown.html)).
+  Converse reports each class separately (`inputTokens`, `cacheWriteInputTokens`,
+  `cacheReadInputTokens`, `outputTokens`), and `inputTokens` excludes cache reads. To measure
+  quota use, add `inputTokens + cacheWriteInputTokens + outputTokens × burndown`, or read the
+  CloudWatch `EstimatedTPMQuotaUsage` metric. The shaper reads only `inputTokens` and
+  `outputTokens` and sends no cache controls. Claude caches only when a request carries a
+  `cachePoint` or `cache_control`, so Claude traffic through the shaper isn't cached. Nova reuses
+  prefixes implicitly, but that reuse is reported and billed as ordinary input. Use unique prompts
+  in direct (unshaped) load tests so cache hits don't lower the measured load.
+- **"Effective TPM" here is served-token volume, not a rate.** Baseline bursts ran under a
+  minute, and the shaper drains over minutes. Higher shaper throughput means more completed
+  requests, not a higher instantaneous rate. The shaper paces at or under its queue cap, 0.85×
+  quota by default. November 2026 runs on Claude Sonnet 5 peaked at 0.78 to 0.84× quota.
+- **This is a rate shaper, not a capacity multiplier.** It can't exceed the real quota. It only
+  stops you losing requests to 429s below it.
 
 ## Disclaimer
 
