@@ -139,11 +139,9 @@ DOCUMENTED_QUOTA_DEFAULTS = {
     # Cited by repo owner 2026-09-21; re-verify against Service Quotas once
     # AWS publishes a discoverable entry for this model.
     "kimi-k3": 10_000_000,
-    # Claude 5.5 global CRIS TPM quotas on the test account (repo owner,
-    # 2026-11-11). Keyed by the full global profile ID so the us. profile, which
-    # has its own pool, never borrows them.
-    "global.anthropic.claude-sonnet-5-5": 6_000_000,
-    "global.anthropic.claude-opus-5-5": 30_000_000,
+    # Account-specific quotas never belong here: a value raised on one account is
+    # wrong for every other. Claude 5.5 and other Service Quotas-listed models
+    # resolve from the cache (make refresh-quotas) or an explicit --tpm.
 }
 
 
@@ -179,10 +177,12 @@ def derive_default_burndown(model_id: str, backend: str) -> float:
     2026-09-21).
 
     Anthropic models on a non-mantle backend are NOT on a monotonic version
-    curve (4.8 is higher than 5.0), so burndown is three literal buckets keyed
-    off the Claude generation in model_id, per AWS's token-burndown doc
-    (docs.aws.amazon.com/bedrock/latest/userguide/quotas-token-burndown.html,
-    checked 2026-11-03):
+    curve (4.8 is higher than 5.0), so burndown is literal buckets keyed off the
+    Claude family and generation in model_id, per AWS's token-burndown doc
+    (docs.aws.amazon.com/bedrock/latest/userguide/quotas-token-burndown.html)
+    and each model card's Quotas and Limits section (checked 2026-12-15):
+      - Claude Mythos (5, 5.1, 5.2; each model card)            -> 2.5
+      - Claude Fable 5 (model card: 5x; Fable 5.1 and 5.2 are 10x) -> 5.0
       - major==4 and minor==8 (Claude 4.8)                       -> 15.0
       - major>=5 (the doc names Opus 5.5, Sonnet 5, Opus 5 and
         Fable 5.1; Haiku 5.5 and Sonnet 5.5 measured 10x on 2026-11-03:
@@ -205,10 +205,14 @@ def derive_default_burndown(model_id: str, backend: str) -> float:
         # weighting would have sat at 0.2x). The AWS doc's 1:1 figure is wrong here.
         return 8.0
     if "anthropic" in lowered:
+        if "claude-mythos-" in lowered:
+            return 2.5
         match = _CLAUDE_VERSION_RE.search(lowered)
         if match:
             major = int(match.group(1))
             minor = int(match.group(2)) if match.group(2) else 0
+            if "claude-fable-" in lowered and (major, minor) == (5, 0):
+                return 5.0
             if major == 4 and minor == 8:
                 return 15.0
             if major >= 5:
