@@ -232,6 +232,18 @@ shows its tail in the page when a run fails.
 - Traffic that comfortably fits within quota, where a simple retry policy is sufficient.
 - Workloads needing large responses today (see the output-token limitation below).
 
+## Upgrading an existing stack
+
+These changes apply on the next deploy with no flag set.
+
+- The Bedrock read timeout is 280 s, up from botocore's 60 s, so a non-streaming call longer than a
+  minute no longer fails. The stack sets it from Bedrock Processor's 300 s timeout
+  (`BEDROCK_READ_TIMEOUT_SECONDS`).
+- Bedrock Processor skips the Bedrock call when the request already has a terminal status, so a
+  Lambda retry of the async event cannot spend tokens twice.
+- The admission window query reads every page. Past 1 MB of consumption records it used to
+  under-count and over-admit.
+
 ## Limitations and known constraints
 
 - **Shaper, not a hard semaphore.** Admission is a strongly-consistent *read* over a sliding window
