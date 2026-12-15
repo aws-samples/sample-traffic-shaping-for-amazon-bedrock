@@ -5,6 +5,42 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.0] - 2026-12-15
+
+### Changed
+
+- `create_model_config.py` derives an output burndown of 8.0 for Nova 2 Lite, up from 1.0. On the
+  `global.` profile Bedrock's `EstimatedTPMQuotaUsage` counts output at 8x and the throttler
+  enforces it; the `us.` profile gets the same value unmeasured. It applies when a config is next
+  written (for example by `make create-starter-configs`) and cuts admitted output-heavy throughput
+  by up to 8x. `--burndown 1` keeps the old value.
+- The starter list adds Claude Sonnet 5.5 and Opus 5.5 on their `global.` profiles, so
+  `make create-starter-configs` writes two more configs. Both have documented TPM defaults that
+  apply only when the quota cache has no entry for that exact profile.
+- `burst_benchmark.py` and `throttle_benchmark.py` default to Claude Sonnet 5.5 and Opus 5.5 on
+  global cross-Region inference (`global-sonnet-5-5`, `global-opus-5-5`). The throttle benchmark
+  now covers only these two models; `burst_benchmark.py --models all` still runs every configured
+  model.
+- The README and invoke API guide state the input size cap in tokens and document the
+  `DescribeExecution` rate cap on queued requests.
+
+### Added
+
+- `create_model_config.py --burndown` overrides the derived output burndown rate.
+- `burst_benchmark.py --input-tokens` and `--bytes-per-token` size the benchmark prompt.
+
+### Dependencies
+
+- boto3 1.44.20, pytest 9.2.0, pytest-asyncio 1.5.0, moto 5.2.7 and mypy 2.4.1.
+- `requirements.lock` is regenerated. It had fallen behind `requirements.txt`, so CI installed
+  older versions than the pins stated, and the refresh clears the advisories against the old lock
+  (black GHSA-cg8m-r9f2-5wm2, certifi GHSA-6q48-6c7w-9gw2, werkzeug GHSA-g6x2-hccm-hh4m).
+- Held back: aws-cdk-lib stays at 2.273.0 (2.274.0 and later need CDK CLI 2.1145.0 or later),
+  cryptography at 50.0.2, and hypothesis and black at their current pins (newer releases need
+  Python 3.11).
+- SHA-pinned GitHub Actions: dependency-review-action 5.0.1, setup-python 7.1.0, setup-node 7.1.0,
+  scorecard-action 2.5.0 and codeql-action/upload-sarif 4.39.3.
+
 ## [1.1.0] - 2026-12-15
 
 ### Changed
@@ -74,5 +110,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Bedrock that queues overflow and drains it at each model's RPM/TPM pace, built on API Gateway,
   Step Functions, Lambda and DynamoDB and deployed with the AWS CDK.
 
+[1.2.0]: https://github.com/aws-samples/sample-traffic-shaping-for-amazon-bedrock/compare/1.1.0...1.2.0
 [1.1.0]: https://github.com/aws-samples/sample-traffic-shaping-for-amazon-bedrock/compare/1.0.0...1.1.0
 [1.0.0]: https://github.com/aws-samples/sample-traffic-shaping-for-amazon-bedrock/releases/tag/1.0.0

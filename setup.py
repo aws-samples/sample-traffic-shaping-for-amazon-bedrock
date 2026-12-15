@@ -2,7 +2,7 @@ from setuptools import setup, find_packages
 
 setup(
     name="semaphore-rate-limiter",
-    version="1.1.0",
+    version="1.2.0",
     description="AWS Step Functions rate limiter using semaphore pattern",
     packages=find_packages(where="src"),
     package_dir={"": "src"},
