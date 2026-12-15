@@ -66,6 +66,10 @@ WAF_RATE_WINDOWS_SEC = (60, 120, 300, 600)
 # -c queue_processor_memory_mb (or the older shared -c processor_memory_mb) and
 # -c lambda_architecture; Lambda accepts the memory range below.
 PROCESSOR_MEMORY_MB = 512
+# bedrock_processor mostly waits on Bedrock (peak ~110 MB used). 256 MB on arm64
+# measured cheapest with no latency or error regression.
+BEDROCK_PROCESSOR_MEMORY_MB = 256
+DEFAULT_LAMBDA_ARCHITECTURE = "arm64"
 LAMBDA_MEMORY_MB_RANGE = (128, 10_240)
 LAMBDA_ARCHITECTURES = ("x86_64", "arm64")
 
@@ -113,8 +117,9 @@ def _processor_sizing(node) -> "tuple[int, int, Optional[lambda_.Architecture]]"
     validated at synth.
 
     processor_memory_mb used to size both processors and stays as the fallback for
-    either. The architecture is None for the x86_64 default, so the template keeps
-    omitting Architectures exactly as it did before the context existed."""
+    either when set. Unset, bedrock_processor defaults to BEDROCK_PROCESSOR_MEMORY_MB
+    and queue_processor to PROCESSOR_MEMORY_MB. The architecture is None for x86_64,
+    so the template omits Architectures, as it did before the context existed."""
     lo, hi = LAMBDA_MEMORY_MB_RANGE
 
     def memory(key, default):
@@ -122,11 +127,14 @@ def _processor_sizing(node) -> "tuple[int, int, Optional[lambda_.Architecture]]"
             node, key, default, lambda v: lo <= v <= hi, f"an integer from {lo} to {hi} (MB)"
         )
 
+    shared_set = node.try_get_context("processor_memory_mb") is not None
     shared = memory("processor_memory_mb", PROCESSOR_MEMORY_MB)
-    bedrock_mb = memory("bedrock_processor_memory_mb", shared)
+    bedrock_mb = memory(
+        "bedrock_processor_memory_mb", shared if shared_set else BEDROCK_PROCESSOR_MEMORY_MB
+    )
     queue_mb = memory("queue_processor_memory_mb", shared)
 
-    arch = node.try_get_context("lambda_architecture") or "x86_64"
+    arch = node.try_get_context("lambda_architecture") or DEFAULT_LAMBDA_ARCHITECTURE
     if arch not in LAMBDA_ARCHITECTURES:
         raise ValueError(
             f"lambda_architecture={arch!r}: expected one of {', '.join(LAMBDA_ARCHITECTURES)}"

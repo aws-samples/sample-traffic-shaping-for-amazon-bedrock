@@ -236,6 +236,10 @@ shows its tail in the page when a run fails.
 
 These changes apply on the next deploy with no flag set.
 
+- Every function runs on arm64, and Bedrock Processor drops from 512 MB to 256 MB (the cheapest
+  measured size with no latency or error regression).
+  `-c lambda_architecture=x86_64 -c processor_memory_mb=512` restores the earlier sizing
+  ([Lambda sizing](docs/guide/configuration.md#lambda-sizing-deploy-time-context)).
 - The Bedrock read timeout is 280 s, up from botocore's 60 s, so a non-streaming call longer than a
   minute no longer fails. The stack sets it from Bedrock Processor's 300 s timeout
   (`BEDROCK_READ_TIMEOUT_SECONDS`).

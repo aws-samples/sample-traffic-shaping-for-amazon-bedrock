@@ -279,9 +279,10 @@ validates them at synth, so a bad value fails the synth rather than the deploy.
 
 | Context key | Default | Meaning |
 |-------------|---------|---------|
-| `lambda_architecture` | `x86_64` | `x86_64` or `arm64`, applied to every function. |
-| `bedrock_processor_memory_mb` | `512` | Bedrock Processor memory, 128 to 10240 MB. |
+| `lambda_architecture` | `arm64` | `arm64` or `x86_64`, applied to every function. |
+| `bedrock_processor_memory_mb` | `256` | Bedrock Processor memory, 128 to 10240 MB. |
 | `queue_processor_memory_mb` | `512` | Queue Processor memory, 128 to 10240 MB. |
 | `processor_memory_mb` | unset | Older shared key. When set, it is the default for both processors. |
 
-Unset, the template keeps the sizing it had before these keys existed.
+`-c lambda_architecture=x86_64 -c processor_memory_mb=512` restores the sizing from before these
+keys existed.

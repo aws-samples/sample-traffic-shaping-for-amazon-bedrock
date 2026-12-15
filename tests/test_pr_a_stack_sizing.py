@@ -3,8 +3,8 @@
 bedrock_processor_memory_mb / queue_processor_memory_mb split the old shared
 processor_memory_mb (still honored as the fallback), lambda_architecture opts every
 function and the layer into arm64, and bedrock_processor gets a Bedrock read
-timeout derived from its own timeout. Defaults must leave MemorySize and
-Architectures exactly as they were.
+timeout derived from its own timeout. Defaults are the measured L2 winner:
+bedrock_processor 256 MB, every function on arm64.
 
 Run: python -m pytest tests/test_pr_a_stack_sizing.py -q
 """
@@ -64,14 +64,22 @@ def default_template():
     return _template()
 
 
-def test_defaults_match_pre_split_template(default_template):
+def test_defaults_are_the_measured_l2_winner(default_template):
     fns = _functions(default_template)
-    assert fns["BedrockProcessorFunction"]["MemorySize"] == 512
+    assert fns["BedrockProcessorFunction"]["MemorySize"] == 256
     assert fns["QueueProcessorFunction"]["MemorySize"] == 512
     assert fns["BudgetManagerFunction"]["MemorySize"] == 1024
-    # x86_64 default: Architectures stays omitted, as before the context existed.
+    assert all(p["Architectures"] == ["arm64"] for p in fns.values())
+    assert _layer(default_template)["CompatibleArchitectures"] == ["x86_64", "arm64"]
+
+
+def test_explicit_x86_64_restores_the_pre_split_template():
+    template = _template({"lambda_architecture": "x86_64", "processor_memory_mb": "512"})
+    fns = _functions(template)
+    assert fns["BedrockProcessorFunction"]["MemorySize"] == 512
+    assert fns["QueueProcessorFunction"]["MemorySize"] == 512
     assert all("Architectures" not in p for p in fns.values())
-    assert "CompatibleArchitectures" not in _layer(default_template)
+    assert "CompatibleArchitectures" not in _layer(template)
 
 
 def test_read_timeout_env_is_function_timeout_minus_headroom(default_template):
