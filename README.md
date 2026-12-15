@@ -347,8 +347,7 @@ failing at once.
 ### Caveats
 
 - **Latency is the cost.** Queued requests wait instead of failing. In November 2026 runs on
-  Claude Sonnet 5 at 2× quota for 90 s, shaper p50 was 72 s and p95 127 s. At 4× quota, p50 was
-  about 130 s. Wait time grows with the size and length of the burst.
+  Claude Sonnet 5 at 2× quota for 90 s, shaper p50 was 72 s and p95 127 s. Wait time grows with the size and length of the burst.
 - **Small quotas are the least-tested case.** The drainer reads up to `queue_batch_size` items
   (default 10) per query. It sends each item only after it passes the RPM and token gates over
   2 s and 60 s windows. With `queue_target_tpm` set, it also spaces sends evenly. Without it,
@@ -364,12 +363,12 @@ failing at once.
   CloudWatch `EstimatedTPMQuotaUsage` metric. The shaper reads only `inputTokens` and
   `outputTokens` and sends no cache controls. Claude caches only when a request carries a
   `cachePoint` or `cache_control`, so Claude traffic through the shaper isn't cached. Nova reuses
-  prefixes implicitly, but that reuse is reported and billed as ordinary input. Use unique prompts
-  in direct (unshaped) load tests so cache hits don't lower the measured load.
+  prefixes implicitly, but that reuse is reported and billed as ordinary input. If your own callers add cache
+  points, give each load-test request a unique prefix so cache reads don't hide offered load.
 - **"Effective TPM" here is served-token volume, not a rate.** Baseline bursts ran under a
   minute, and the shaper drains over minutes. Higher shaper throughput means more completed
   requests, not a higher instantaneous rate. The shaper paces at or under its queue cap, 0.85×
-  quota by default. November 2026 runs on Claude Sonnet 5 peaked at 0.78 to 0.84× quota.
+  quota by default.
 - **This is a rate shaper, not a capacity multiplier.** It can't exceed the real quota. It only
   stops you losing requests to 429s below it.
 
