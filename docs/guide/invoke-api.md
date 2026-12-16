@@ -81,9 +81,8 @@ aws stepfunctions start-execution \
 non-empty prompt. A request with no valid prompt is failed as a validation error
 rather than having a prompt fabricated for it.
 
-> **Input size limit.** The payload rides inside the Step Functions execution
-> state, which has a 256 KB limit — this bounds per-request input size. Payload
-> decoupling (SQS/S3) is on the roadmap.
+> **Input size limit.** Inputs ride in the Step Functions state (hard 256 KB limit, roughly
+> 64K-100K tokens), so 200K-token prompts are not supported.
 
 ---
 

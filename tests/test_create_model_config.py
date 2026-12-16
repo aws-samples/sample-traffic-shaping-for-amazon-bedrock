@@ -88,6 +88,31 @@ def test_burndown_claude_5_plus_is_10x():
     assert derive_default_burndown("global.anthropic.claude-haiku-5-5", "runtime") == 10.0
 
 
+def test_claude_5_5_global_ids_parse_as_major_5_minor_5():
+    """The regex must read 'claude-sonnet-5-5' as (5, 5), not stop at '5'."""
+    for model_id in ("global.anthropic.claude-sonnet-5-5", "global.anthropic.claude-opus-5-5"):
+        match = cmc._CLAUDE_VERSION_RE.search(model_id)
+        assert match.groups() == ("5", "5")
+        assert derive_default_burndown(model_id, "runtime") == 10.0
+        assert derive_default_burndown(model_id, "mantle") == 1.0
+        assert cmc.derive_default_bytes_per_token(model_id) == 4.0
+
+
+def test_claude_5_5_global_aliases_expand_to_global_profiles():
+    assert cmc.MODEL_MAP["global-sonnet-5-5"] == "global.anthropic.claude-sonnet-5-5"
+    assert cmc.MODEL_MAP["global-opus-5-5"] == "global.anthropic.claude-opus-5-5"
+
+
+def test_claude_5_5_documented_quotas_are_global_only(tmp_path, monkeypatch):
+    cache_path = tmp_path / "quota_cache.json"
+    cache_path.write_text(json.dumps({"lastRefreshedAt": None, "profiles": {}}))
+    monkeypatch.setattr(cmc, "QUOTA_CACHE_PATH", str(cache_path))
+    assert resolve_tpm("global.anthropic.claude-sonnet-5-5") == (6_000_000, "documented_default")
+    assert resolve_tpm("global.anthropic.claude-opus-5-5") == (30_000_000, "documented_default")
+    with pytest.raises(LookupError):
+        resolve_tpm("us.anthropic.claude-sonnet-5-5")  # its own pool; never borrows global's
+
+
 # The 4.x buckets stay covered even though MODEL_MAP no longer lists 4.x aliases:
 # create_model_config still accepts any full model ID, and AWS still documents them.
 def test_burndown_claude_4_7_and_below_is_5x():
@@ -221,3 +246,10 @@ def test_process_model_rejects_removed_alias_via_parser_error(capsys):
     with pytest.raises(SystemExit):
         cmc.process_model("opus-48", argparse.Namespace(), parser)
     assert "alias 'opus-48' was removed; use 'opus-5-5'" in capsys.readouterr().err
+
+
+def test_nova_2_lite_burndown_is_8x_measured():
+    assert derive_default_burndown("global.amazon.nova-2-lite-v1:0", "runtime") == 8.0
+    assert derive_default_burndown("us.amazon.nova-2-lite-v1:0", "runtime") == 8.0
+    assert derive_default_burndown("us.amazon.nova-micro-v1:0", "runtime") == 1.0
+    assert derive_default_burndown("global.amazon.nova-2-lite-v1:0", "mantle") == 1.0

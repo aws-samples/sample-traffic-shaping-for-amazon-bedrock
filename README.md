@@ -187,8 +187,9 @@ make demo-ui REPLAY=tmp/demo-live-XXXXXX.jsonl  # replay a saved run; no AWS
 
 `PROFILE` takes a preset or an inline spec of comma-separated phases: `D:N` is N requests over D
 seconds, `D@Mx` is D seconds at M times the 1x rate: the 200k TPM ceiling's sustainable rate
-for that model's per-request estimate (~71 requests/min on Nova; ~29/min on 5x-burndown Claude
-models, whose output counts 5x against quota). `60@1x,15@6x,60@0.5x` is a minute at quota, a
+for that model's per-request estimate: ~20 requests/min on the default Nova 2 Lite, whose output
+counts 8x against quota, ~17/min on 10x-burndown Claude 5 models, and ~71/min on a 1x model such as
+Nova Lite. `60@1x,15@6x,60@0.5x` is a minute at quota, a
 15-second 6x spike, then a minute at half.
 
 Profiles that would exceed the API's per-IP WAF limit are refused, since those requests would be
@@ -232,6 +233,29 @@ shows its tail in the page when a run fails.
 - Traffic that comfortably fits within quota, where a simple retry policy is sufficient.
 - Workloads needing large responses today (see the output-token limitation below).
 
+## Upgrading an existing stack
+
+These changes apply on the next deploy with no flag set.
+
+- Every function runs on arm64, and Bedrock Processor drops from 512 MB to 256 MB (the cheapest
+  measured size with no latency or error regression).
+  `-c lambda_architecture=x86_64 -c processor_memory_mb=512` restores the earlier sizing
+  ([Lambda sizing](docs/guide/configuration.md#lambda-sizing-deploy-time-context)).
+- The Bedrock read timeout is 280 s, up from botocore's 60 s, so a non-streaming call longer than a
+  minute no longer fails. The stack sets it from Bedrock Processor's 300 s timeout
+  (`BEDROCK_READ_TIMEOUT_SECONDS`).
+- Bedrock Processor skips the Bedrock call when the request already has a terminal status, so a
+  Lambda retry of the async event cannot spend tokens twice.
+- The admission window query reads every page. Past 1 MB of consumption records it used to
+  under-count and over-admit.
+- `create_model_config.py` derives an output burndown of 8.0 for Nova 2 Lite, up from 1.0 (measured
+  in Bedrock's `EstimatedTPMQuotaUsage` on the `global.` profile; the `us.` profile gets the same
+  value unmeasured). It takes effect when a config is next written, for example by
+  `make create-starter-configs`, and cuts admitted output-heavy throughput by up to 8x. Pass
+  `--burndown 1` to keep the old value.
+- The starter list adds Claude Sonnet 5.5 and Opus 5.5 on their `global.` profiles, so
+  `make create-starter-configs` writes two more configs.
+
 ## Limitations and known constraints
 
 - **Shaper, not a hard semaphore.** Admission is a strongly-consistent *read* over a sliding window
@@ -240,9 +264,10 @@ shows its tail in the page when a run fails.
   out within the `LONG_WINDOW_SECONDS` horizon (default **15 s**), which is the self-healing
   correctness horizon. When over-admission does reach Bedrock and throttles, the throttle surfaces
   as an honest terminal `429` rather than being silently retried.
-- **256 KB Step Functions payload limit.** Request payloads ride in the execution state, which is
-  capped at 256 KB, bounding per-request input size. Completion bodies are written to S3 and
-  referenced by `output_ref`, so large *responses* do not hit this limit; large *inputs* still do.
+- **Input size cap.** Inputs ride in the Step Functions state (hard 256 KB limit, roughly 64K-100K
+  tokens), so 200K-token prompts are not supported. Responses go to S3 and are not affected.
+- **Queued-request rate cap.** Each queued request costs one `DescribeExecution` call (soft quota,
+  about 3,000/min per account and Region). Past it, queued requests fail: the throttle is terminal.
 - **Output-token cap.** The processor enforces a per-request output-token cap from the model config;
   raise it there for longer responses.
 - **429-vs-503 distinction is backend-dependent.** On the default `runtime`/Converse backend, account
