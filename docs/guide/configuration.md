@@ -34,14 +34,11 @@ which map to `create_model_config.py` flags:
 
 Flags accepted directly by `create_model_config.py` but **not** wired as make
 variables (use them by editing the command, or extend the Makefile):
-`--buffer-fraction`, `--bytes-per-token`, `--short-window-sec`,
-`--long-window-sec`, `--backend`, `--api-style`, `--itpm`, `--otpm`.
-
-> **Known drift — do not use `COUNTER_SHARDS` or `MAX_BURST_MULTIPLIER`.** The
-> Makefile advertises `COUNTER_SHARDS` and `MAX_BURST_MULTIPLIER` variables (and
-> `make help` shows a `COUNTER_SHARDS=5` example), but `create_model_config.py`
-> does **not** define `--counter-shards` or `--max-burst-multiplier`. Passing them
-> makes the underlying script error out on unrecognized arguments. Omit both.
+`--buffer-fraction`, `--bytes-per-token`, `--burndown`, `--short-window-sec`,
+`--long-window-sec`, `--backend`, `--api-style`, `--itpm`, `--otpm`. `--burndown` overrides the
+derived `output_token_burndown_rate`. `--dry-run` resolves and prints the config without writing
+it or calling AWS. `--starter-package` writes a config for every inference profile listed in
+`config/starter_models.json`; `make create-starter-configs` runs it.
 
 ---
 
@@ -54,7 +51,7 @@ carries **no** per-alias RPM, TPM, burndown, or bytes-per-token values. Every
 quota and capacity value is resolved at run time from the model ID, never from
 the alias:
 
-- **RPM** is retired as a default dimension (owner decision 2026-09-16):
+- **RPM** is not a default dimension:
   every model resolves to `rpm=None` (token-quota-only) unless you pass
   `--rpm`/`RPM=` explicitly, in which case that value is pinned verbatim.
 - **TPM** always comes from `--tpm`/`TPM=` when given, otherwise from
@@ -68,18 +65,12 @@ the alias:
   require an explicit `--tpm`, or (for `--backend mantle` with both
   `--itpm`/`--otpm` given) can omit `--tpm` entirely — see
   [Mantle backend](#backend-fields-tier-2) below.
-  - **One narrow, named exception:** `DOCUMENTED_QUOTA_DEFAULTS` in
-    `create_model_config.py` — a small, explicitly-sourced dict for a model
-    too new for AWS Service Quotas to have published a discoverable rate
-    quota yet (e.g. Kimi K3: 10M TPM, cited by the repo owner — verified
-    2026-09-22 that Service Quotas genuinely has zero rows for K3 itself).
-    `resolve_tpm()` only consults this dict
-    *after* a real cache miss, tags the result `tpm_source='documented_default'`
-    (never confusable with `'cache'` in the printed summary), and it never
-    applies to any model not explicitly listed. This is not a return to the
-    old hardcoded-fallback design it replaced — every entry is scoped to one
-    named model with a cited source, meant to be deleted once AWS publishes
-    the real quota.
+  - **One exception:** `DOCUMENTED_QUOTA_DEFAULTS` in `create_model_config.py`
+    holds a TPM for a model that Service Quotas does not list yet. Today that
+    is only Kimi K3 (10M TPM). `resolve_tpm()` reads it only after a cache
+    miss and tags the result `tpm_source='documented_default'`. Account-specific
+    quotas are never shipped as defaults: set `tpm_limit` from your own Service
+    Quotas value with `make refresh-quotas`, or pass `TPM=`.
 
 Some aliases carry an inline comment in the source noting which backend/API
 style they're meant to be used with (e.g. a `-mantle` suffix alias), but that
@@ -100,17 +91,18 @@ following.
 
 ### RPM dimension (optional)
 
-Written only when the model has an RPM quota. Token-quota-only models (RPM
-resolves to `None`) get a large sentinel `burst_capacity`/`queue_capacity` so the
-RPM gate never binds and admission paces purely on TPM.
+Token-quota-only models (RPM resolves to `None`) get `queue_capacity` 1,000,000 so
+the RPM gate never binds and admission paces on TPM. Their `burst_capacity` is `0`
+under the default queue-only split, 1,000,000 when `burst_fraction` > 0, or the
+`BURST_CAPACITY` value.
 
 | Field | Meaning |
 |-------|---------|
 | `rpm_limit` | Requests-per-minute quota, or `null` for token-only models. |
 | `rpm_quota_enabled` | `true` when an RPM gate is active. |
-| `burst_capacity` | RPM burst-bucket size (`rpm * burst_fraction`, or the `BURST_CAPACITY` override). Also the counter the admission `TransactWriteItems` gate increments. |
+| `burst_capacity` | RPM burst-bucket size (`rpm * burst_fraction`, or the `BURST_CAPACITY` override). A value > 0 enables the immediate path; 0 sends every request to the queue. |
 | `burst_regeneration_rate` | RPM burst refill rate (requests/sec). |
-| `queue_capacity` | Max queue depth per window (`rpm * queue_fraction`). |
+| `queue_capacity` | `rpm * queue_fraction`. Not a queue-depth limit: enqueue has none. The drainer reads it only to derive a flat per-item token estimate when `queue_target_tpm` is set. |
 | `queue_regeneration_rate` | Queue drain pace (requests/sec) — this is the RPM pacing the queue processor drains at. |
 | `buffer_capacity` | RPM safety holdback (`rpm * buffer_fraction`). |
 
@@ -124,14 +116,35 @@ RPM gate never binds and admission paces purely on TPM.
 | `tpm_queue_capacity` | TPM queue-bucket size (`tpm * queue_fraction`). |
 | `tpm_queue_regeneration_rate` | TPM queue refill rate (tokens/sec). |
 | `tpm_buffer_capacity` | TPM safety holdback (`tpm * buffer_fraction`). |
-| `output_token_burndown_rate` | Output-token multiplier for TPM accounting. Derived per-model by `derive_default_burndown()` in the script — see that function's docstring for the current per-model-family rates, and AWS's [token-burndown documentation](https://docs.aws.amazon.com/bedrock/latest/userguide/quotas-token-burndown.html) for the underlying rule. As of this writing it's three buckets on the runtime backend: a specific Anthropic point release at the top rate, the rest of the current Anthropic + all runtime-reachable OpenAI models at a middle rate, and older Anthropic models at a lower rate; `mantle` backend is always `1.0` (Mantle gates oTPM directly, so burndown accounting is unnecessary). |
-| `bytes_per_token` | Bytes-per-token ratio used to estimate input tokens before the call. Derived by `derive_default_bytes_per_token()`: `3.0` for Nova, `4.0` for every other model including Claude. The Nova value is empirically validated (a 2026-07-10 load-test finding, cited in the function's docstring); the Claude/default `4.0` value is **not independently validated** anywhere in this repo or in public AWS documentation — treat it as an open question, not a settled fact, until someone runs that validation. |
+| `output_token_burndown_rate` | Output-token multiplier for TPM accounting, derived by `derive_default_burndown()`. See [Output burndown rates](#output-burndown-rates). |
+| `bytes_per_token` | Bytes-per-token ratio used to estimate input tokens before the call. Derived by `derive_default_bytes_per_token()`: `3.0` for Nova (validated in a 2026-07 load test), `4.0` for every other model (not validated). |
+
+### Output burndown rates
+
+Bedrock charges each output token against TPM at a model-specific rate
+([How tokens are counted](https://docs.aws.amazon.com/bedrock/latest/userguide/quotas-token-burndown.html);
+each Anthropic model card lists its rate under Quotas and Limits). On the runtime backend
+`derive_default_burndown()` returns:
+
+- Claude 4.8: 15x.
+- Claude 5.x: 10x, except Claude Fable 5 at 5x
+  ([model card](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-fable-5.html))
+  and Claude Mythos 5.x at 2.5x
+  ([model card](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-mythos-5-1.html)).
+- Other Anthropic models, and any Claude ID the script cannot parse: 5x.
+- OpenAI GPT-5.6 on the runtime endpoint: 10x. Kimi K3: 10x.
+- Nova 2 Lite: 8x. AWS documents 1:1, but `EstimatedTPMQuotaUsage` measured 8x and the
+  throttler enforces it.
+- Every other model: 1x.
+
+The `mantle` backend is always 1.0: Mantle has separate input and output quotas, so burndown
+does not apply. `--burndown` overrides the derived value.
 
 ### Queue and admission window
 
 | Field | Default | Meaning |
 |-------|---------|---------|
-| `queue_batch_size` | `10` | Items released per queue-drain tick; each tick fires its batch at Bedrock in parallel. |
+| `queue_batch_size` | `10` | Items the drainer reads per DynamoDB query. Each item then passes the RPM, token and pacer gates on its own before dispatch. |
 | `short_window_sec` | `2` | Short (rate-smoothing) admission window. |
 | `long_window_sec` | `15` | Long (accuracy) admission window — long enough that reconciled actual usage dominates. |
 
@@ -196,11 +209,11 @@ the fraction math — this is the knob used to force queueing in tests.
 ### Force queueing (low burst) — the demo config
 
 ```bash
-make create-config MODEL=opus-5 BURST_CAPACITY=2
+make create-config MODEL=nova-2-lite RPM=10 BURST_CAPACITY=2
 ```
 
-Only ~2 requests get an immediate burst slot; the rest queue. This is the config
-used by the README Quick start walkthrough and `make test`.
+About 2 requests get an immediate slot and the rest queue. The README Quick start
+and `make test` use this config.
 
 ### Model defaults
 
@@ -225,7 +238,7 @@ make create-config MODEL=nova-2-lite RPM=2000 TPM=8000000
 make create-config MODEL=sonnet-5 TPM=6000000
 ```
 
-`sonnet-5` has no RPM quota, so admission paces purely on TPM.
+With no `RPM=`, every model is token-only, so admission paces on TPM.
 
 ### Burst-only lane (latency-intolerant workloads)
 
@@ -242,19 +255,13 @@ burst-only for latency-intolerant workloads, ideally paired with failover to
 a secondary model/provider for anything that misses an immediate slot; use
 queue-only (the default) for latency-tolerant, batch-shaped workloads.
 
-### Adjust burst capacity without recreating the config
+### Change burst capacity
 
-To change only the burst capacity on an already-deployed model, without rebuilding
-the whole record:
-
-```bash
-make set-capacity CAPACITY=50
-```
-
-Check the current value:
+Rerun `make create-config` with the same settings and a new `BURST_CAPACITY`. It
+overwrites the CONFIG record:
 
 ```bash
-make get-capacity
+make create-config MODEL=nova-2-lite RPM=10 BURST_CAPACITY=50
 ```
 
 ---
@@ -267,5 +274,37 @@ After creating or updating a config, read it back:
 make inspect-config MODEL=opus-5
 ```
 
-`inspect-config` (and all `inspect-*` commands) accept `MODEL=<alias>`, defaulting
-to `opus`.
+`inspect-config` and the other `inspect-*` commands accept `MODEL=<alias or model
+id>` and default to `nova-2-lite`.
+
+---
+
+## Lambda sizing (deploy-time context)
+
+These are CDK context keys, not `CONFIG` fields. The stack validates them at synth, so a bad value
+fails the synth rather than the deploy. `make deploy` does not forward them; run `cdk deploy` from
+the repo root and pass `enable_mantle` with them, or the Mantle grant is removed (see
+[Deploy-time flags](#deploy-time-flags)):
+
+```bash
+cdk deploy -c enable_mantle=true -c bedrock_processor_memory_mb=512
+```
+
+| Context key | Default | Meaning |
+|-------------|---------|---------|
+| `lambda_architecture` | `arm64` | `arm64` or `x86_64`, applied to every function. The shared layer is pure Python and declares both either way. |
+| `bedrock_processor_memory_mb` | `256` | Bedrock Processor memory, 128 to 10240 MB. |
+| `queue_processor_memory_mb` | `512` | Queue Processor memory, 128 to 10240 MB. |
+| `processor_memory_mb` | unset | Older shared key. When set, it is the default for both processors. |
+
+`-c lambda_architecture=x86_64 -c processor_memory_mb=512` restores the sizing from before these
+keys existed.
+
+## Deploy-time flags
+
+| Context key | Default | Meaning |
+|-------------|---------|---------|
+| `enable_mantle` | off in code; `make deploy` passes `true` | Grants both processors `bedrock-mantle:CreateInference`. Only the string `true` (any case) turns it on. `ENABLE_MANTLE=false make deploy` deploys without the grant. |
+| `waf_ip_rate_limit` | `200` | Per-IP WAF limit (requests per window). `make deploy` forwards `WAF_IP_RATE_LIMIT`. |
+| `waf_ip_rate_window_sec` | `300` | Per-IP WAF window: 60, 120, 300 or 600. `make deploy` forwards `WAF_IP_RATE_WINDOW_SEC`. |
+| `region` | `us-east-1` | Deploy Region. See [Regional considerations](regional-considerations.md). |

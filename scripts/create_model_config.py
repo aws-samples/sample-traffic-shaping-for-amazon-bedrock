@@ -139,6 +139,9 @@ DOCUMENTED_QUOTA_DEFAULTS = {
     # Cited by repo owner 2026-09-21; re-verify against Service Quotas once
     # AWS publishes a discoverable entry for this model.
     "kimi-k3": 10_000_000,
+    # Account-specific quotas never belong here: a value raised on one account is
+    # wrong for every other. Claude 5.5 and other Service Quotas-listed models
+    # resolve from the cache (make refresh-quotas) or an explicit --tpm.
 }
 
 
@@ -174,10 +177,12 @@ def derive_default_burndown(model_id: str, backend: str) -> float:
     2026-09-21).
 
     Anthropic models on a non-mantle backend are NOT on a monotonic version
-    curve (4.8 is higher than 5.0), so burndown is three literal buckets keyed
-    off the Claude generation in model_id, per AWS's token-burndown doc
-    (docs.aws.amazon.com/bedrock/latest/userguide/quotas-token-burndown.html,
-    checked 2026-11-03):
+    curve (4.8 is higher than 5.0), so burndown is literal buckets keyed off the
+    Claude family and generation in model_id, per AWS's token-burndown doc
+    (docs.aws.amazon.com/bedrock/latest/userguide/quotas-token-burndown.html)
+    and each model card's Quotas and Limits section (checked 2026-12-15):
+      - Claude Mythos (5, 5.1, 5.2; each model card)            -> 2.5
+      - Claude Fable 5 (model card: 5x; Fable 5.1 and 5.2 are 10x) -> 5.0
       - major==4 and minor==8 (Claude 4.8)                       -> 15.0
       - major>=5 (the doc names Opus 5.5, Sonnet 5, Opus 5 and
         Fable 5.1; Haiku 5.5 and Sonnet 5.5 measured 10x on 2026-11-03:
@@ -193,11 +198,21 @@ def derive_default_burndown(model_id: str, backend: str) -> float:
     if backend == "mantle":
         return 1.0
     lowered = model_id.lower()
+    if "nova-2-lite" in lowered:
+        # Measured 2026-11-12 on global.amazon.nova-2-lite-v1:0: EstimatedTPMQuotaUsage
+        # = input + cacheWrite + output x 8 to the token, and the throttler enforces it
+        # (output-heavy load throttled at ~1.4x of an 8x-weighted 8M TPM, where a 1x
+        # weighting would have sat at 0.2x). The AWS doc's 1:1 figure is wrong here.
+        return 8.0
     if "anthropic" in lowered:
+        if "claude-mythos-" in lowered:
+            return 2.5
         match = _CLAUDE_VERSION_RE.search(lowered)
         if match:
             major = int(match.group(1))
             minor = int(match.group(2)) if match.group(2) else 0
+            if "claude-fable-" in lowered and (major, minor) == (5, 0):
+                return 5.0
             if major == 4 and minor == 8:
                 return 15.0
             if major >= 5:
@@ -579,8 +594,13 @@ def process_model(model_arg: str, args, parser, model_id_override: Optional[str]
         except LookupError as e:
             parser.error(str(e))
 
-    # Determine burndown rate: derive from provider+backend (see derive_default_burndown).
-    burndown_rate = derive_default_burndown(model_id, args.backend)
+    # Determine burndown rate: explicit --burndown wins; otherwise derive from
+    # provider+backend (see derive_default_burndown).
+    burndown_rate = (
+        args.burndown
+        if getattr(args, "burndown", None) is not None
+        else derive_default_burndown(model_id, args.backend)
+    )
 
     # Determine bytes per token ratio: explicit --bytes-per-token wins; otherwise
     # derive from the model ID (see derive_default_bytes_per_token).
@@ -709,6 +729,8 @@ Model short names:
     nova-2-lite -> us.amazon.nova-2-lite-v1:0 (token-only)
     sonnet-5    -> us.anthropic.claude-sonnet-5 (token-only)
     opus-5      -> us.anthropic.claude-opus-5 (token-only)
+    global-sonnet-5-5 -> global.anthropic.claude-sonnet-5-5 (token-only, live benchmarks)
+    global-opus-5-5   -> global.anthropic.claude-opus-5-5 (token-only, live benchmarks)
 
     Or provide the full model ID directly.
         """,
@@ -783,6 +805,12 @@ Model short names:
         type=float,
         default=0.85,
         help="Fraction of quota allocated to queue bucket (default: 0.85)",
+    )
+    parser.add_argument(
+        "--burndown",
+        type=float,
+        default=None,
+        help="Override the output token burndown rate (default: derived from the model ID).",
     )
     parser.add_argument(
         "--buffer-fraction",
@@ -865,10 +893,12 @@ Model short names:
         # cache refresh silently dropped/never joined it, and that must fail loudly
         # -- and up front, before any config is written -- rather than let
         # resolve_tpm() raise mid-loop after earlier profiles already wrote.
+        # A DOCUMENTED_QUOTA_DEFAULTS entry resolves the same way resolve_tpm() would.
         unresolved = [
             pid
             for pid in starter_profile_ids
-            if pid not in cached_profiles or cached_profiles[pid].get("tpm") is None
+            if (pid not in cached_profiles or cached_profiles[pid].get("tpm") is None)
+            and _documented_default_tpm(pid) is None
         ]
         if unresolved:
             parser.error(

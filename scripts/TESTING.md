@@ -1,8 +1,7 @@
 # Testing Capabilities
 
-This document describes the testing tiers in this repo — when to use each one, how to
-run it, and what the output tells you. Read this before starting any testing work in a
-new session.
+This document describes the testing tiers in this repo: when to use each one, how to
+run it, and what the output tells you.
 
 All tooling here is either offline (no AWS) or driven directly against the deployed
 stack via the AWS SDK (boto3) and the `make` targets. There is no external load-testing
@@ -21,14 +20,15 @@ below.
 | 3 — Algorithm comparison | `scripts/test_dispatch_algorithm_sim.py` | No | Seconds | When evaluating algorithm changes — side-by-side CURRENT vs PROPOSED vs TOKEN-AWARE |
 | 4 — Live integration & comparison arms | `make test`, `make test-budget-manager`, `make test-direct-*` | Yes | Minutes | After deploy — confirms end-to-end behaviour and generates apples-to-apples shaper-vs-direct comparison arms |
 | 5 — Sustained load & soak | `make soak-test` (any duration via `--duration-hours`), `make test-multi-model` | Yes | Minutes–hours | Proving behaviour under sustained quota overload and multi-model contention; long-horizon stability |
-| 6 — Conflict attribution & outcome reconciliation | `make analyze-conflicts`, `scripts/reconcile_outcomes.py` | Yes | ~30s | Post-run — attributing TransactionConflict sheds to specific gate items and computing honest terminal-outcome success rates |
+| 6 — Conflict attribution & outcome reconciliation | `make analyze-conflicts`, `scripts/reconcile_outcomes.py` | Yes | ~30s | Post-run — attributing TransactionConflict sheds to specific gate items and computing terminal-outcome success rates |
 
 ---
 
 ## Tier 1 — Unit Tests (`pytest`)
 
-**Files:** `tests/test_admission_expressions.py`, `tests/test_create_model_config.py`,
-`tests/test_flat_tpm_estimate.py`, `tests/test_runtime_reconciliation.py`
+**Files:** every module under `tests/`, including `tests/test_admission_expressions.py`,
+`tests/test_create_model_config.py`, `tests/test_flat_tpm_estimate.py` and
+`tests/test_runtime_reconciliation.py`
 
 Validates DynamoDB `TransactWriteItems` condition expressions against a local moto
 in-memory DynamoDB, plus config generation, the flat TPM estimate, and the runtime
@@ -40,8 +40,8 @@ accounting.
 python -m pytest tests/ -q
 ```
 
-Run this before every `make deploy`. A failing expression will cause 100% admission
-failures in production — this test catches it for free.
+Run this before every `make deploy`. A failing expression causes 100% admission
+failures in production.
 
 ---
 
@@ -91,15 +91,17 @@ python3 scripts/test_queue_processor_sim.py --queue-fraction 0.40 --burst-fracti
 
 | Profile | RPM | TPM | Notes |
 |---------|-----|-----|-------|
-| `smoke` | 100 | 100k | Fast end-to-end sanity check |
-| `dev` | 500 | 1M | Light dev quota |
-| `prod` | 2000 | 4M | Typical production |
-| `nova-lite` | 2000 | 8M | Nova 2 Lite confirmed quota (us-east-1) |
-| `nova-pro` | 1000 | 6M | Nova Pro estimate |
-| `claude-haiku` | 4000 | 8M | Claude Haiku |
-| `claude-sonnet` | 2000 | 6M | Sonnet 4.6 confirmed quota (us-east-1) |
-| `claude-opus` | 500 | 30M | Opus 4.7 runtime |
-| `prod-high` | 5000 | 10M | High-throughput enterprise |
+| `smoke` | 100 | 100k | Small quota to check the script runs |
+| `dev` | 600 | 100k | Development baseline |
+| `prod` | 2000 | 4M | Production target |
+| `claude-haiku` | 1000 | 100k | Legacy tier (retired Claude 3 Haiku on-demand quota) |
+| `claude-sonnet` | 1000 | 200k | Legacy tier (retired Claude 3.5 Sonnet on-demand quota) |
+| `claude-opus` | 100 | 10k | Legacy tier (retired Claude 3 Opus on-demand quota) |
+| `nova-lite` | 1000 | 1M | Amazon Nova Lite |
+| `nova-pro` | 400 | 400k | Amazon Nova Pro |
+| `prod-high` | 2000 | 500k | Representative provisioned throughput tier |
+
+Values are from `QUOTA_PROFILES` in `scripts/sim/config.py`.
 
 ### Available workloads
 
@@ -107,6 +109,7 @@ python3 scripts/test_queue_processor_sim.py --queue-fraction 0.40 --burst-fracti
 |----------|-----------|-------------------|
 | `rpm-push` | Many small requests (150–1k input tokens) | RPM |
 | `tpm-push` | Many large requests (20k–100k input tokens) | TPM |
+| `nova-live` | Nova 2 Lite live load-test profile (5.8k–6.2k input + 200 output) | TPM |
 | `mixed-spike` | Medium base + 15% oversized spike items | TPM (spike items exceed the 2s window) |
 
 ### What to look for in output
@@ -184,9 +187,9 @@ python3 scripts/test_budget_manager_sim.py --workload rpm-push --verbose
 
 Arrivals are processed in strict time order against shared counter state. This captures
 the admit-vs-enqueue **capacity** decision exactly, but does **not** reproduce the
-eventual-consistency over-admission race that occurs when concurrent Lambdas read a
-stale counter in production. That race is bounded (≤ N_shards-1 per window) and corrected
-by reconciliation — a throughput/accounting concern, not a capacity one. For that, use a
+eventual-consistency over-admission race that occurs when concurrent Lambdas read
+stale window state in production. That race is bounded and ages out within `LONG_WINDOW_SECONDS`
+(15 s); it is a throughput/accounting concern, not a capacity one. For that, use a
 live load run (Tier 5) plus conflict attribution and outcome reconciliation (Tier 6).
 
 ---
@@ -237,8 +240,8 @@ make test-direct-bedrock ARGS="--num-requests 20"
 
 To test queueing specifically (force requests into the queue):
 ```bash
-make create-config MODEL=nova-lite BURST_CAPACITY=2
-make test
+make create-config MODEL=nova-2-lite RPM=10 BURST_CAPACITY=2
+make test MODEL=nova-2-lite
 make logs-queue-recent
 make inspect-queue-single
 ```
@@ -258,6 +261,12 @@ make test-budget-manager ARGS="--model nova-lite --num-requests 200 --max-worker
 
 Run `make help` (see the [`Makefile`](../Makefile)) for the full Make command reference and debug sequence.
 
+### Live-benchmark models
+
+`burst_benchmark.py` and `throttle_benchmark.py` default to Claude Sonnet 5.5 and Opus 5.5 on
+global CRIS (`global-sonnet-5-5`, `global-opus-5-5`). Their real quotas are too high to overload cheaply, so cap
+the shaper low first: `python scripts/create_model_config.py global-sonnet-5-5 --tpm 50000`.
+
 ---
 
 ## Tier 5 — Sustained Load & Soak
@@ -275,7 +284,7 @@ make soak-test ARGS="--model nova-2-lite --target-rpm 70 --duration-hours 1"   #
 # long-duration soak (run on a persistent host, e.g. EC2 in tmux)
 make soak-test ARGS="--model nova-2-lite --target-rpm 70 --duration-hours 72"
 
-# Multi-model contention (Opus + Jamba + Nova Lite competing for shared quota)
+# Multi-model contention (Opus 5, Nova 2 Lite and Nova Lite competing for shared quota)
 make test-multi-model
 ```
 
@@ -321,13 +330,12 @@ Two histograms:
 
 Run this immediately after any load run that produced unexpected shed rates.
 
-### `scripts/reconcile_outcomes.py` — honest terminal-outcome accounting
+### `scripts/reconcile_outcomes.py` — terminal-outcome accounting
 
 An HTTP 200 from `POST /invoke` means "the state machine started", not "the request
 succeeded". This tool scores on the **terminal** outcome instead, reconciled by the
 client-minted `correlation_id`, so a run's true success rate (`succeeded / N`, where N
-includes ingress-lost and still-pending) is reported honestly rather than flattered by
-the HTTP column.
+includes ingress-lost and still-pending) is reported instead of the HTTP column.
 
 ```bash
 python scripts/reconcile_outcomes.py manifest.json                 # DDB source (default)

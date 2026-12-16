@@ -12,8 +12,9 @@ configured rate); the baseline runs unshaped and throttles only once the offered
 rate exceeds the model's real Bedrock quota.
 
 Usage:
-    python scripts/burst_benchmark.py                       # all configured models
-    python scripts/burst_benchmark.py --models nova-2-lite,sonnet-5,opus-5
+    python scripts/burst_benchmark.py                       # global-sonnet-5-5,global-opus-5-5
+    python scripts/burst_benchmark.py --models all           # every configured model
+    python scripts/burst_benchmark.py --models nova-2-lite,global-sonnet-5-5
     python scripts/burst_benchmark.py --duration 30 --multiplier 2 --max-tokens 48
 """
 
@@ -31,6 +32,9 @@ from botocore.config import Config
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import config_loader
 from create_model_config import resolve_model_alias  # shared alias source
+
+# Live-benchmark models (Claude 5.5 global CRIS). Opus last, as in throttle_benchmark.
+DEFAULT_MODELS = "global-sonnet-5-5,global-opus-5-5"
 
 # Config is loaded on FIRST USE, not at import time. get_config_with_aws_check()
 # reads config.env and calls Bedrock, and sys.exit(1)s when either is missing --
@@ -100,8 +104,20 @@ def resolve(alias_or_id):
     return resolve_model_alias(alias_or_id)
 
 
+_PROMPT_BYTES = 0  # set from --input-tokens x --bytes-per-token; 0 = tiny default prompt
+_FILLER = (
+    "The customer deploys a service across regions while quota limits throttle requests "
+    "and the queue drains slowly under load, because tokens burn down faster than expected "
+    "when output is large. "
+)
+
+
 def build_prompt():
-    return "Reply with a single short sentence."
+    if _PROMPT_BYTES <= 0:
+        return "Reply with a single short sentence."
+    head = "Read the following notes, then answer in one short paragraph.\n\n"
+    body = (_FILLER * (_PROMPT_BYTES // len(_FILLER) + 1))[: _PROMPT_BYTES - len(head)]
+    return head + body
 
 
 # ---------- baseline path (direct Converse) ----------
@@ -284,7 +300,12 @@ def summarize(path, results, elapsed, offered, in_tok=None, out_tok=None):
 
 def main():
     ap = argparse.ArgumentParser(description="2x burst: shaper vs baseline")
-    ap.add_argument("--models", help="comma list of aliases/ids; default = all configured")
+    ap.add_argument(
+        "--models",
+        default=DEFAULT_MODELS,
+        help=f"comma list of aliases/ids, or 'all' for every configured model "
+        f"(default {DEFAULT_MODELS})",
+    )
     ap.add_argument(
         "--duration",
         type=int,
@@ -304,7 +325,21 @@ def main():
         help="fallback base RPM if config has no rpm_limit",
     )
     ap.add_argument("--max-tokens", type=int, default=48)
+    ap.add_argument(
+        "--input-tokens",
+        type=int,
+        default=0,
+        help="approximate input tokens per request (0 = tiny default prompt)",
+    )
+    ap.add_argument(
+        "--bytes-per-token",
+        type=float,
+        default=4.0,
+        help="bytes/token used to size the prompt; actual tokens come from usage",
+    )
     args = ap.parse_args()
+    global _PROMPT_BYTES
+    _PROMPT_BYTES = int(args.input_tokens * args.bytes_per_token)
 
     # Load config here, so the script still fails fast on a missing config.env or
     # bad credentials before it does any work.
@@ -313,7 +348,7 @@ def main():
     dynamodb = boto3.resource("dynamodb", region_name=region)
     configs = load_configs(dynamodb)
 
-    if args.models:
+    if args.models != "all":
         try:
             targets = [(m, resolve(m)) for m in args.models.split(",")]
         except LookupError as e:

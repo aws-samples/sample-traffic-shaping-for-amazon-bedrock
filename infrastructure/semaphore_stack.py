@@ -62,36 +62,85 @@ WAF_IP_RATE_LIMIT = 200
 WAF_IP_RATE_WINDOW_SEC = 300
 WAF_RATE_WINDOWS_SEC = (60, 120, 300, 600)
 
+# Processor Lambda sizing defaults. Override with -c bedrock_processor_memory_mb /
+# -c queue_processor_memory_mb (or the older shared -c processor_memory_mb) and
+# -c lambda_architecture; Lambda accepts the memory range below.
+PROCESSOR_MEMORY_MB = 512
+# bedrock_processor mostly waits on Bedrock (peak ~110 MB used). 256 MB on arm64
+# measured cheapest with no latency or error regression.
+BEDROCK_PROCESSOR_MEMORY_MB = 256
+DEFAULT_LAMBDA_ARCHITECTURE = "arm64"
+LAMBDA_MEMORY_MB_RANGE = (128, 10_240)
+LAMBDA_ARCHITECTURES = ("x86_64", "arm64")
+
+# Headroom between bedrock_processor's timeout and its Bedrock read timeout: room
+# for the connect timeout and the failure path (terminal write, DLQ, task failure).
+BEDROCK_READ_TIMEOUT_HEADROOM_SEC = 20
+
+
+def _context_int(node, key, default, valid, expected) -> int:
+    """Integer CDK context value (or default) that must satisfy `valid`."""
+    raw = node.try_get_context(key)
+    if raw is None:
+        return default
+    try:
+        value = int(str(raw))
+    except ValueError:
+        raise ValueError(f"{key}={raw!r}: expected {expected}") from None
+    if not valid(value):
+        raise ValueError(f"{key}={raw!r}: expected {expected}")
+    return value
+
 
 def _waf_ip_rate(node) -> "tuple[int, int]":
     """(limit, window_sec) for PerIpRateLimit from CDK context, validated at synth
     so a bad or zero value fails here instead of at CloudFormation deploy time."""
-
-    def read(key, default, valid, expected):
-        raw = node.try_get_context(key)
-        if raw is None:
-            return default
-        try:
-            value = int(str(raw))
-        except ValueError:
-            raise ValueError(f"{key}={raw!r}: expected {expected}") from None
-        if not valid(value):
-            raise ValueError(f"{key}={raw!r}: expected {expected}")
-        return value
-
-    limit = read(
+    limit = _context_int(
+        node,
         "waf_ip_rate_limit",
         WAF_IP_RATE_LIMIT,
         lambda v: 10 <= v <= 2_000_000_000,
         "an integer from 10 to 2,000,000,000",
     )
-    window = read(
+    window = _context_int(
+        node,
         "waf_ip_rate_window_sec",
         WAF_IP_RATE_WINDOW_SEC,
         lambda v: v in WAF_RATE_WINDOWS_SEC,
         f"one of {', '.join(map(str, WAF_RATE_WINDOWS_SEC))}",
     )
     return limit, window
+
+
+def _processor_sizing(node) -> "tuple[int, int, Optional[lambda_.Architecture]]":
+    """(bedrock_processor_mb, queue_processor_mb, architecture) from CDK context,
+    validated at synth.
+
+    processor_memory_mb used to size both processors and stays as the fallback for
+    either when set. Unset, bedrock_processor defaults to BEDROCK_PROCESSOR_MEMORY_MB
+    and queue_processor to PROCESSOR_MEMORY_MB. The architecture is None for x86_64,
+    so the functions omit Architectures (Lambda's x86_64 default), as they did before
+    the context existed."""
+    lo, hi = LAMBDA_MEMORY_MB_RANGE
+
+    def memory(key, default):
+        return _context_int(
+            node, key, default, lambda v: lo <= v <= hi, f"an integer from {lo} to {hi} (MB)"
+        )
+
+    shared_set = node.try_get_context("processor_memory_mb") is not None
+    shared = memory("processor_memory_mb", PROCESSOR_MEMORY_MB)
+    bedrock_mb = memory(
+        "bedrock_processor_memory_mb", shared if shared_set else BEDROCK_PROCESSOR_MEMORY_MB
+    )
+    queue_mb = memory("queue_processor_memory_mb", shared)
+
+    arch = node.try_get_context("lambda_architecture") or DEFAULT_LAMBDA_ARCHITECTURE
+    if arch not in LAMBDA_ARCHITECTURES:
+        raise ValueError(
+            f"lambda_architecture={arch!r}: expected one of {', '.join(LAMBDA_ARCHITECTURES)}"
+        )
+    return bedrock_mb, queue_mb, (lambda_.Architecture.ARM_64 if arch == "arm64" else None)
 
 
 class SemaphoreRateLimiterStack(Stack):
@@ -106,11 +155,20 @@ class SemaphoreRateLimiterStack(Stack):
         # Lambda Layer - Shared service code for all handlers
         layer_dir = Path(__file__).parent / "lambda_layer"
 
+        # Processor memory and the architecture for every function below (validated).
+        bedrock_processor_memory, queue_processor_memory, architecture = _processor_sizing(
+            self.node
+        )
+
+        # The layer is pure Python (shared_service/*.py; boto3, botocore and urllib3
+        # come from the Lambda runtime), so it runs unchanged on x86_64 or arm64 and
+        # declares both whichever lambda_architecture the functions use.
         shared_service_layer = lambda_.LayerVersion(
             self,
             "SharedServiceLayer",
             code=lambda_.Code.from_asset(str(layer_dir)),
             compatible_runtimes=[lambda_.Runtime.PYTHON_3_13],
+            compatible_architectures=[lambda_.Architecture.X86_64, lambda_.Architecture.ARM_64],
             description="Shared service layer for DynamoDB operations (Phase 1: Hello World)",
             layer_version_name="semaphore-shared-service",
         )
@@ -303,18 +361,21 @@ class SemaphoreRateLimiterStack(Stack):
         # contention, timing out at 30s (Sandbox.Timedout). 128MB gives a fraction of a
         # vCPU; 1024MB gives ~0.6 vCPU. Bump the admission gate to 1024MB and the
         # processors to 512MB so the compute tier is not the bottleneck the hot-partition
-        # fix is trying to remove. Context-overridable.
+        # fix is trying to remove. Context-overridable; the two processors are sized
+        # separately because bedrock_processor mostly waits on Bedrock (103 MB peak
+        # measured at 512 MB), so it is the cost lever.
         budget_manager_memory = int(self.node.try_get_context("budget_manager_memory_mb") or 1024)
-        processor_memory = int(self.node.try_get_context("processor_memory_mb") or 512)
 
+        bedrock_processor_timeout = Duration.minutes(5)
         bedrock_processor_lambda = lambda_.Function(
             self,
             "BedrockProcessorFunction",
             runtime=lambda_.Runtime.PYTHON_3_13,
+            architecture=architecture,
             handler="bedrock_processor.handler",
             code=lambda_.Code.from_asset(str(lambda_dir)),
-            timeout=Duration.minutes(5),
-            memory_size=processor_memory,
+            timeout=bedrock_processor_timeout,
+            memory_size=bedrock_processor_memory,
             reserved_concurrent_executions=bedrock_processor_reserved,
             # CKV_AWS_173: encrypt environment variables with the stack CMK.
             environment_encryption=data_key,
@@ -331,6 +392,12 @@ class SemaphoreRateLimiterStack(Stack):
                 # a code change. See bedrock_processor.BEDROCK_INVOKE_JITTER_MS.
                 "BEDROCK_INVOKE_JITTER_MS": str(
                     self.node.try_get_context("bedrock_invoke_jitter_ms") or 250
+                ),
+                # Bedrock read timeout, just under the function timeout so a long
+                # non-streaming call fails cleanly instead of being killed by Lambda.
+                # See shared_service.bedrock_client.BEDROCK_READ_TIMEOUT_SECONDS.
+                "BEDROCK_READ_TIMEOUT_SECONDS": str(
+                    int(bedrock_processor_timeout.to_seconds()) - BEDROCK_READ_TIMEOUT_HEADROOM_SEC
                 ),
             },
             log_group=bedrock_processor_log_group,
@@ -410,6 +477,7 @@ class SemaphoreRateLimiterStack(Stack):
             self,
             "BudgetManagerFunction",
             runtime=lambda_.Runtime.PYTHON_3_13,
+            architecture=architecture,
             handler="budget_manager.handler",
             code=lambda_.Code.from_asset(str(lambda_dir)),
             timeout=Duration.seconds(30),
@@ -482,10 +550,11 @@ class SemaphoreRateLimiterStack(Stack):
             self,
             "QueueProcessorFunction",
             runtime=lambda_.Runtime.PYTHON_3_13,
+            architecture=architecture,
             handler="queue_processor.handler",
             code=lambda_.Code.from_asset(str(lambda_dir)),
             timeout=Duration.minutes(15),
-            memory_size=processor_memory,
+            memory_size=queue_processor_memory,
             # CKV_AWS_173: encrypt environment variables with the stack CMK.
             environment_encryption=data_key,
             # CKV_AWS_116: invoked asynchronously by the EventBridge rule below;
@@ -543,7 +612,8 @@ class SemaphoreRateLimiterStack(Stack):
         # (default off). Mantle uses a DISTINCT IAM action (bedrock-mantle:CreateInference),
         # not bedrock:InvokeModel. Granted to both lambdas that call Bedrock. Runtime path
         # is unaffected when the flag is absent.
-        if self.node.try_get_context("enable_mantle"):
+        # Compared as a string: `-c enable_mantle=false` arrives as "false", which is truthy.
+        if str(self.node.try_get_context("enable_mantle")).lower() == "true":
             for _lam in (bedrock_processor_lambda, queue_processor_lambda):
                 _lam.add_to_role_policy(
                     iam.PolicyStatement(
@@ -676,6 +746,7 @@ class SemaphoreRateLimiterStack(Stack):
             self,
             "OutcomeStreamFunction",
             runtime=lambda_.Runtime.PYTHON_3_13,
+            architecture=architecture,
             handler="outcome_stream_fn.handler",
             code=lambda_.Code.from_asset(str(lambda_dir)),
             timeout=Duration.seconds(30),
@@ -729,6 +800,7 @@ class SemaphoreRateLimiterStack(Stack):
             self,
             "FinalizerFunction",
             runtime=lambda_.Runtime.PYTHON_3_13,
+            architecture=architecture,
             handler="finalizer_fn.handler",
             code=lambda_.Code.from_asset(str(lambda_dir)),
             timeout=Duration.seconds(30),
@@ -788,6 +860,7 @@ class SemaphoreRateLimiterStack(Stack):
             self,
             "ResultFunction",
             runtime=lambda_.Runtime.PYTHON_3_13,
+            architecture=architecture,
             handler="result_fn.handler",
             code=lambda_.Code.from_asset(str(lambda_dir)),
             timeout=Duration.seconds(10),

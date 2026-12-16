@@ -1,7 +1,7 @@
-# ADR-003: Leaky Bucket Optimization for Semaphore Capacity Management
+# Leaky Bucket Optimization for Semaphore Capacity Management (design note)
 
 ## Status
-Proposed
+Implemented via ADR-003, later superseded by the sliding-window gate ([architecture.md](../architecture.md) §3).
 
 ## Context
 
@@ -65,7 +65,7 @@ When multiple requests arrive simultaneously (e.g., 55 requests at T=0), a naive
 1. All 55 requests query DynamoDB at the same time
 2. All 55 see the same state (e.g., 0 consumption records, 50 tokens available)
 3. All 55 think they can proceed and write consumption records
-4. Result: 55 tokens consumed from a 50-token bucket ❌
+4. Result: 55 tokens consumed from a 50-token bucket (overrun)
 
 The gap between reading consumption records (query) and writing new consumption records (put_item) allows multiple requests to make decisions based on stale data.
 
@@ -137,8 +137,8 @@ def try_reserve_and_process(request):
 ```
 T=0-5ms:   All 55 write consumption records (all succeed, unique sort keys)
 T=5-10ms:  All 55 query with ConsistentRead=True
-           - First ~50 requests see: consumed ≈ 50, available ≈ 0, proceed ✓
-           - Last ~5 requests see: consumed ≈ 55, available < 0, rollback ✓
+           - First ~50 requests see: consumed ≈ 50, available ≈ 0, proceed
+           - Last ~5 requests see: consumed ≈ 55, available < 0, rollback
 T=10-15ms: Last ~5 delete their records and enqueue
 T=15ms:    Final state: ~50 consumed (burst), ~5 queued
 ```
@@ -466,14 +466,14 @@ The sliding window alone doesn't account for continuous token regeneration. Cons
 - T=0s: 50 burst requests consume all burst capacity
 - T=5s: New request arrives
 - Tokens consumed in last 60s: 50
-- Available capacity: 50 - 50 = 0 ❌ Request queued
+- Available capacity: 50 - 50 = 0 (no capacity): request queued
 
 **With Regeneration Awareness:**
 - T=0s: 50 burst requests consume all burst capacity
 - T=5s: New request arrives
 - Tokens consumed in last 60s: 50
 - Tokens regenerated: 5 seconds × 1.667 tokens/second = 8.33 tokens
-- Available capacity: 50 - 50 + 8.33 = 8.33 ✓ Request processed immediately
+- Available capacity: 50 - 50 + 8.33 = 8.33 (capacity available): request processed immediately
 
 **Key Benefits:**
 - More accurate capacity tracking

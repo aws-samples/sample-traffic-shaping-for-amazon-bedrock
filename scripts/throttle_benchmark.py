@@ -12,9 +12,10 @@ as state=FAILED, http_status=429 with a NULL Step Functions cause — so reading
 execution status alone misses throttles. We read the terminal records.
 
 Lever: TPM exhaustion via large-input prompts (few requests, real 429s, small SFN
-footprint). Prompts stay <256KB (Step Functions input limit). Only models whose
-real TPM quota is cheap to exceed are included; opus-5 (30M) / gpt-5.6-luna (20M) /
-glm-5 (100M) are out of scope — cannot be overloaded at a sane cost.
+footprint). Prompts stay <256KB (Step Functions input limit). The live-benchmark
+models are Claude Sonnet 5.5 and Opus 5.5 on global CRIS; their real quotas are
+usually too large to overload at a sane cost, so run them against a synthetic
+low shaper cap (scripts/create_model_config.py <model> --tpm <cap>).
 
 Usage:
     python scripts/throttle_benchmark.py --over 6 --prompt-tokens 40000
@@ -70,27 +71,14 @@ _UNAVAIL = {
 # hardcoded quota table is exactly the defect to avoid; this benchmark now follows
 # the same rule.
 FEASIBLE = [
-    ("llama4-maverick", "us.meta.llama4-maverick-17b-instruct-v1:0"),
-    ("llama4-scout", "us.meta.llama4-scout-17b-instruct-v1:0"),
-    ("nova-lite", "us.amazon.nova-lite-v1:0"),
-    ("nova-2-lite", "us.amazon.nova-2-lite-v1:0"),
-    ("fable-5", "us.anthropic.claude-fable-5"),
-    ("haiku-5-5", "us.anthropic.claude-haiku-5-5"),
-    ("sonnet-5", "us.anthropic.claude-sonnet-5"),
-    # Larger-model data points. nova-2-pro has no callable us. CRIS profile (invalid
-    # model id) so nova-pro stands in for the mid-size Nova point.
-    ("nova-pro", "us.amazon.nova-pro-v1:0"),
-    ("grok-4-7", "us.xai.grok-4.7"),  # real 10M TPM quota, verified 2026-11-03
-    ("gpt-5.6-sol", "us.openai.gpt-5.6-sol"),
-    ("gpt-5.6-luna", "us.openai.gpt-5.6-luna"),
-    ("gpt-5.6-terra", "us.openai.gpt-5.6-terra"),
-    # Kimi K3: no Service Quotas entry exists yet (confirmed live 2026-09-21).
-    # resolve_live_tpm() falls through to create_model_config's documented
-    # default (10M TPM) rather than skipping.
-    ("kimi-k3", "us.moonshotai.kimi-k3"),
+    # Live-benchmark models: Claude 5.5 on global CRIS (Converse verified 2026-11-11).
+    # Real global quotas are 6M (sonnet) / 30M (opus) TPM -- far too high to overload
+    # at a sane cost -- so point these at a synthetic low shaper cap with
+    # scripts/create_model_config.py <model> --tpm <cap>. --models filters this list.
+    ("global-sonnet-5-5", "global.anthropic.claude-sonnet-5-5"),
     (
-        "opus-5",
-        "us.anthropic.claude-opus-5",
+        "global-opus-5-5",
+        "global.anthropic.claude-opus-5-5",
     ),  # LAST — burst disrupts this session's Opus quota
 ]
 

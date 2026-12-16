@@ -23,8 +23,10 @@ and [`result_fn.py`](../../infrastructure/lambda_handlers/result_fn.py).
 The API has a single front door:
 
 - **API Gateway URL** (`API_GATEWAY_URL` in `config.env`) — SigV4 with the
-  `execute-api` service. A **regional** WAFv2 Web ACL is associated with the API
-  Gateway `prod` stage and applies per-IP rate limits at the edge of the API.
+  `execute-api` service. A regional WAFv2 web ACL on the API Gateway `prod` stage
+  has two rate rules: 100 requests per 300 s per `X-Tenant-ID` header value, and a
+  per-IP rule that defaults to 200 per 300 s (`-c waf_ip_rate_limit`,
+  `-c waf_ip_rate_window_sec`). WAF blocks return `403`.
 
 ---
 
@@ -70,7 +72,7 @@ aws stepfunctions start-execution \
 
 | Field | Required | Meaning |
 |-------|----------|---------|
-| `request_id` | yes | Caller-supplied unique ID. It is the idempotency key and the key of the terminal-status item you later read at `/result/{request_id}`. |
+| `request_id` | yes | Caller-supplied unique ID and the key of the status item you read at `/result/{request_id}`. It is not an idempotency key: the API sets no execution name, so resubmitting an ID starts a second execution. Use a new ID per request. |
 | `model_id` | yes | **Full** Bedrock model ID (not a `create-config` alias), e.g. `us.amazon.nova-2-lite-v1:0`. Must have a matching `CONFIG` record. |
 | `prompt` | yes* | The user prompt text. |
 | `max_tokens` | no | Max output tokens for the call (defaults apply if omitted). |
@@ -81,9 +83,8 @@ aws stepfunctions start-execution \
 non-empty prompt. A request with no valid prompt is failed as a validation error
 rather than having a prompt fabricated for it.
 
-> **Input size limit.** The payload rides inside the Step Functions execution
-> state, which has a 256 KB limit — this bounds per-request input size. Payload
-> decoupling (SQS/S3) is on the roadmap.
+> **Input size limit.** Inputs ride in the Step Functions state (hard 256 KB limit, roughly
+> 64K-100K tokens), so 200K-token prompts are not supported.
 
 ---
 
@@ -98,9 +99,12 @@ processed. Submission-time status codes:
 | `200` | Execution started. Body carries the `StartExecution` response (`executionArn`, `startDate`). |
 | `429` | `ingress_throttled` — the `StartExecution` account-level request rate was exceeded at the front door. Retry with backoff. |
 | `400` | Malformed submission (a 4xx from `StartExecution`). |
+| `403` | WAF block or IAM denial, before the request reaches Step Functions. |
 | `500` | A 5xx from `StartExecution`. |
 
-Once you have a `200`, poll `/result/{request_id}` for the actual outcome.
+Once you have a `200`, poll `/result/{request_id}` for the actual outcome. Validation
+errors found after submission (for example a missing prompt) arrive there as `400`
+`validation_error`, not on the POST.
 
 ---
 
@@ -129,6 +133,7 @@ awscurl --service execute-api --region "$AWS_REGION" \
 | `503` | `FAILED` / `error` | A non-throttle Bedrock invocation error or an unexpected processor error. |
 | `504` | `FAILED` / `timed_out` or `queue_expired` | The request did not complete before its deadline / the queued item's TTL expired. |
 | `400` | `FAILED` / `validation_error` | The request was malformed (missing model, missing/invalid payload). |
+| `403` | `error` / `forbidden` | The item names an owning `tenant_id` that is not the caller. |
 
 Example success body:
 
@@ -147,8 +152,7 @@ to retrieve the full Bedrock response body.
 
 ## Outcome semantics: 429 vs 503
 
-The distinction is deliberate and honest — the shaper reports what actually
-happened at Bedrock rather than papering over it:
+`429` means Bedrock throttled the call; `503` means any other failure:
 
 - **`429` (throttled).** The Bedrock call raised `ThrottlingException`,
   `TooManyRequestsException`, or `ServiceQuotaExceededException` — i.e. the
@@ -163,8 +167,8 @@ Both terminal failures are also written to the Dead Letter Queue with the
 investigation (see [`../solution/runbook.md`](../solution/runbook.md)).
 
 Client retries on throttling are intentionally **not** performed inside the Bedrock
-call (boto3 retries are disabled) so that a throttle surfaces honestly to the
-shaper's accounting and DLQ instead of being silently absorbed.
+call (boto3 retries are disabled), so a throttle reaches the shaper's accounting and
+the DLQ.
 
 ---
 

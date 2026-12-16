@@ -469,6 +469,7 @@ class DynamoService:
             "BURST",
             window_seconds=int(long_window_sec),
             consistent_read=True,
+            projection=["sk", token_field] + ([token_field2] if token_field2 else []),
         )
 
         now_ms = int(time.time() * 1000)
@@ -543,6 +544,7 @@ class DynamoService:
         capacity_mode: str,
         window_seconds: int = 60,
         consistent_read: bool = True,
+        projection: Optional[List[str]] = None,
     ) -> List[Dict[str, Any]]:
         """
         Get consumption records in sliding window (Step 2 of write-then-verify).
@@ -550,22 +552,36 @@ class DynamoService:
         Args:
             capacity_mode: 'BURST' or 'QUEUE'
             consistent_read: Use ConsistentRead=True to see own write
+            projection: Attribute names to return (None = whole items)
 
         Returns:
-            List of consumption records from last N seconds
+            List of consumption records from last N seconds, across every page
         """
         now_ms = int(time.time() * 1000)
         window_start_ms = now_ms - (window_seconds * 1000)
 
-        response = self.single_table.query(
-            KeyConditionExpression=(
+        kwargs: Dict[str, Any] = {
+            "KeyConditionExpression": (
                 Key("pk").eq(f"MODEL#{model_id}#{capacity_mode}#CONSUMPTION")
                 & Key("sk").between(f"{window_start_ms}#", f"{now_ms}#~")
             ),
-            ConsistentRead=consistent_read,
-        )
+            "ConsistentRead": consistent_read,
+        }
+        if projection:
+            names = {f"#p{i}": name for i, name in enumerate(projection)}
+            kwargs["ProjectionExpression"] = ", ".join(names)
+            kwargs["ExpressionAttributeNames"] = names
 
-        return response.get("Items", [])
+        # Follow LastEvaluatedKey. One Query page stops at 1 MB (about 3,750
+        # consumption records), and a truncated window undercounts, so the gate
+        # would over-admit. The projection trims the response, not the 1 MB page.
+        items: List[Dict[str, Any]] = []
+        while True:
+            response = self.single_table.query(**kwargs)
+            items.extend(response.get("Items", []))
+            if "LastEvaluatedKey" not in response:
+                return items
+            kwargs["ExclusiveStartKey"] = response["LastEvaluatedKey"]
 
     def calculate_available_tokens(
         self,
@@ -813,6 +829,20 @@ class DynamoService:
         return [item["model_id"] for item in response.get("Items", []) if "model_id" in item]
 
     # === Terminal-Status Methods (honest-outcomes layer) ===
+
+    # The only states write_terminal_status transitions FROM; any other state is
+    # terminal (SUCCEEDED, FAILED, TIMED_OUT, ABORTED).
+    NON_TERMINAL_STATES = ("PENDING", "QUEUED")
+
+    def get_request_state(self, request_id: str) -> Optional[str]:
+        """Strongly-consistent read of a request's STATUS state (None if no item)."""
+        response = self.single_table.get_item(
+            Key={"pk": f"REQUEST#{request_id}", "sk": "STATUS"},
+            ConsistentRead=True,
+            ProjectionExpression="#state",
+            ExpressionAttributeNames={"#state": "state"},
+        )
+        return response.get("Item", {}).get("state")
 
     def write_pending_status(
         self,
