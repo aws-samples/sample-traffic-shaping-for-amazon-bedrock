@@ -34,14 +34,25 @@ from botocore.exceptions import ClientError
 # boto3's default retry mode (which hid ~96% of 429s in the 2026-07-13 run — see
 # docs/testing/results.md Appendix — "Bug 1 root cause"). total_max_attempts=1 == one attempt,
 # no retries. The mantle path already POSTs with urllib3 retries=False.
-_NO_RETRY_CONFIG = Config(retries={"total_max_attempts": 1, "mode": "standard"})
+#
+# Socket timeouts, shared by the runtime and mantle paths. botocore's default
+# read_timeout is 60 s, so any non-streaming call that ran longer (about 4.5k+
+# output tokens on Sonnet 5) failed with time still left on the Lambda. The stack
+# sets BEDROCK_READ_TIMEOUT_SECONDS to bedrock_processor's timeout minus headroom
+# for the failure path (terminal write, DLQ, task failure); 280 matches the 300 s
+# default.
+BEDROCK_READ_TIMEOUT_SECONDS = int(os.environ.get("BEDROCK_READ_TIMEOUT_SECONDS", "280"))
+BEDROCK_CONNECT_TIMEOUT_SECONDS = 5
+_NO_RETRY_CONFIG = Config(
+    retries={"total_max_attempts": 1, "mode": "standard"},
+    connect_timeout=BEDROCK_CONNECT_TIMEOUT_SECONDS,
+    read_timeout=BEDROCK_READ_TIMEOUT_SECONDS,
+)
 
 # Mantle wire constant. A missing anthropic_version returns HTTP 400 (verified).
 MANTLE_ANTHROPIC_VERSION = "bedrock-2023-05-31"
 # SigV4 service name for the mantle endpoint (verified: 'bedrock-mantle').
 MANTLE_SERVICE_NAME = "bedrock-mantle"
-# Default request timeout for the mantle HTTP call (seconds).
-MANTLE_HTTP_TIMEOUT = 60
 # OpenAI-on-mantle path. GPT-5.6 (variants) speaks the OpenAI *Responses*
 # API — NOT chat/completions (that path 400s: "model does not support
 # /v1/chat/completions") and NOT the Anthropic Messages path. Verified live
@@ -360,7 +371,9 @@ class MantleMessagesClient(BedrockClient):
                 self._endpoint,
                 body=payload,
                 headers=signed_headers,
-                timeout=urllib3.Timeout(total=MANTLE_HTTP_TIMEOUT),
+                timeout=urllib3.Timeout(
+                    connect=BEDROCK_CONNECT_TIMEOUT_SECONDS, read=BEDROCK_READ_TIMEOUT_SECONDS
+                ),
                 retries=False,
             )
             duration_ms = (time.time() - start_time) * 1000
@@ -523,7 +536,9 @@ class OpenAIResponsesClient(BedrockClient):
                 self._endpoint,
                 body=payload,
                 headers=signed_headers,
-                timeout=urllib3.Timeout(total=MANTLE_HTTP_TIMEOUT),
+                timeout=urllib3.Timeout(
+                    connect=BEDROCK_CONNECT_TIMEOUT_SECONDS, read=BEDROCK_READ_TIMEOUT_SECONDS
+                ),
                 retries=False,
             )
             duration_ms = (time.time() - start_time) * 1000
