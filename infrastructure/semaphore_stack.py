@@ -119,7 +119,8 @@ def _processor_sizing(node) -> "tuple[int, int, Optional[lambda_.Architecture]]"
     processor_memory_mb used to size both processors and stays as the fallback for
     either when set. Unset, bedrock_processor defaults to BEDROCK_PROCESSOR_MEMORY_MB
     and queue_processor to PROCESSOR_MEMORY_MB. The architecture is None for x86_64,
-    so the template omits Architectures, as it did before the context existed."""
+    so the functions omit Architectures (Lambda's x86_64 default), as they did before
+    the context existed."""
     lo, hi = LAMBDA_MEMORY_MB_RANGE
 
     def memory(key, default):
@@ -160,15 +161,14 @@ class SemaphoreRateLimiterStack(Stack):
         )
 
         # The layer is pure Python (shared_service/*.py; boto3, botocore and urllib3
-        # come from the Lambda runtime), so it runs unchanged on x86_64 or arm64.
+        # come from the Lambda runtime), so it runs unchanged on x86_64 or arm64 and
+        # declares both whichever lambda_architecture the functions use.
         shared_service_layer = lambda_.LayerVersion(
             self,
             "SharedServiceLayer",
             code=lambda_.Code.from_asset(str(layer_dir)),
             compatible_runtimes=[lambda_.Runtime.PYTHON_3_13],
-            compatible_architectures=(
-                [lambda_.Architecture.X86_64, architecture] if architecture else None
-            ),
+            compatible_architectures=[lambda_.Architecture.X86_64, lambda_.Architecture.ARM_64],
             description="Shared service layer for DynamoDB operations (Phase 1: Hello World)",
             layer_version_name="semaphore-shared-service",
         )

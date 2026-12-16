@@ -1,10 +1,11 @@
 """Synth-level tests for the processor sizing context (cost-optimization L1 + L2).
 
 bedrock_processor_memory_mb / queue_processor_memory_mb split the old shared
-processor_memory_mb (still honored as the fallback), lambda_architecture opts every
-function and the layer into arm64, and bedrock_processor gets a Bedrock read
-timeout derived from its own timeout. Defaults are the measured L2 winner:
-bedrock_processor 256 MB, every function on arm64.
+processor_memory_mb (still honored as the fallback), lambda_architecture picks arm64
+or x86_64 for every function (the pure-Python layer declares both either way), and
+bedrock_processor gets a Bedrock read timeout derived from its own timeout.
+Defaults are the measured L2 winner: bedrock_processor 256 MB, every function on
+arm64.
 
 Run: python -m pytest tests/test_pr_a_stack_sizing.py -q
 """
@@ -73,13 +74,12 @@ def test_defaults_are_the_measured_l2_winner(default_template):
     assert _layer(default_template)["CompatibleArchitectures"] == ["x86_64", "arm64"]
 
 
-def test_explicit_x86_64_restores_the_pre_split_template():
+def test_explicit_x86_64_restores_the_pre_split_function_sizing():
     template = _template({"lambda_architecture": "x86_64", "processor_memory_mb": "512"})
     fns = _functions(template)
     assert fns["BedrockProcessorFunction"]["MemorySize"] == 512
     assert fns["QueueProcessorFunction"]["MemorySize"] == 512
     assert all("Architectures" not in p for p in fns.values())
-    assert "CompatibleArchitectures" not in _layer(template)
 
 
 def test_read_timeout_env_is_function_timeout_minus_headroom(default_template):
@@ -103,10 +103,18 @@ def test_shared_key_is_fallback_for_both_and_split_key_wins():
     assert fns["QueueProcessorFunction"]["MemorySize"] == 256
 
 
-def test_arm64_applies_to_every_function_and_the_layer():
-    template = _template({"lambda_architecture": "arm64"})
+@pytest.mark.parametrize(
+    "arch, function_architectures",
+    [("arm64", ["arm64"]), ("x86_64", None)],
+)
+def test_architecture_applies_to_every_function_and_layer_declares_both(
+    arch, function_architectures
+):
+    # x86_64 omits Architectures (Lambda's default), as before the context existed.
+    # The layer lists each architecture once for either value.
+    template = _template({"lambda_architecture": arch})
     fns = _functions(template)
-    assert all(p["Architectures"] == ["arm64"] for p in fns.values())
+    assert all(p.get("Architectures") == function_architectures for p in fns.values())
     assert _layer(template)["CompatibleArchitectures"] == ["x86_64", "arm64"]
 
 
