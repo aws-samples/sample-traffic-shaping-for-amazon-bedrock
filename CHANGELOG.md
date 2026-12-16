@@ -45,11 +45,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Every Lambda function and the shared layer now default to arm64, and Bedrock Processor
-  defaults to 256 MB (down from 512 MB). Measured all-in shaper cost per million requests fell
-  26% on Nova 2 Lite and 32% on Claude Haiku 4.5 with no latency or error regression. This
-  changes the template on the next deploy; `-c lambda_architecture=x86_64 -c processor_memory_mb=512`
-  restores the earlier sizing. See "Upgrading an existing stack" in the README.
+- Every Lambda function now defaults to arm64 (`x86_64` stays selectable), the shared layer
+  declares both architectures, and Bedrock Processor defaults to 256 MB (down from 512 MB).
+  Measured all-in shaper cost per million requests fell 26% on Nova 2 Lite and 32% on Claude
+  Haiku 4.5 with no latency or error regression. This changes the template on the next deploy;
+  `-c lambda_architecture=x86_64 -c processor_memory_mb=512` restores the earlier sizing.
+  See "Upgrading an existing stack" in the README.
 - Model configuration is derived from the live Bedrock quota cache. `MODEL_MAP` no longer gates
   which models get quotas, the hardcoded TPM/RPM fallbacks are gone, and a missing cache entry
   is an error instead of a silent guess.
