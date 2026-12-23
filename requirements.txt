@@ -3,19 +3,19 @@
 #     pip install -r requirements.lock
 #
 # Core dependencies
-boto3==1.44.20
+boto3==1.45.5
 # ⚠️  Bumping aws-cdk-lib can raise the required CDK *CLI* version. This pin emits
 # cloud-assembly schema 54, which needs CDK CLI >= 2.1139.0; an older CLI synthesizes
 # fine and then fails at deploy with a schema-version mismatch. If you change this
 # version, re-check MIN_CDK_VERSION in deploy.sh and the version table in README.md.
 # Held at 2.273.0: 2.274.0+ emits schema 55, which needs CDK CLI >= 2.1145.0 (2.1139.0
 # reads schema 54 at most). Raise the CLI floor and this pin together.
-aws-cdk-lib==2.273.0
+aws-cdk-lib==2.279.0
 constructs==10.8.1
 apscheduler==3.11.3
 # Explicit security floor for a transitive dependency (pulled in via moto/AWS libs).
 # CVE-2026-69247 / GHSA-g6cj-pr64-35w5 affects cryptography 49.0.0; 50.0.0 is the fix.
-cryptography==50.0.2
+cryptography==51.0.1
 # Pinned to the v2 line: v3 removed the NagSuppressions API in favor of
 # CDK-native Validations.of().acknowledge(), which requires a newer CDK than
 # this stack targets (aws-cdk-lib 2.x). See infrastructure/semaphore_stack.py.
@@ -31,6 +31,6 @@ moto==5.2.7
 # Development dependencies
 # Held: newer black needs Python >= 3.11 (see hypothesis above).
 black==26.10.1
-mypy==2.4.1
+mypy==2.5.0
 bandit==1.9.4
 detect-secrets==1.5.0
