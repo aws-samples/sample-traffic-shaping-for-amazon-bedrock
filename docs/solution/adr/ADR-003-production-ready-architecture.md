@@ -1,7 +1,7 @@
 # ADR-003: Production-Ready Architecture
 
 ## Status
-Accepted
+Accepted 2026-02-03; mechanisms superseded. See [architecture.md](../architecture.md) §3 and §6 for current behavior.
 
 ## Date
 2026-02-03
@@ -88,7 +88,7 @@ The architecture introduces additional complexity compared to the MVP, requiring
 ## References
 
 - [ADR-001: Phased Architecture Approach](ADR-001-phased-architecture-approach.md) - Original architecture planning
-- [ADR-002: MVP Implementation and Beyond](ADR-002-mvp-implementation-and-beyond.md) - Current MVP implementation
+- [ADR-002: MVP Implementation and Beyond](ADR-002-mvp-implementation-and-beyond.md) - MVP implementation (historical)
 - [Leaky-Bucket-Optimization.md](../design/Leaky-Bucket-Optimization.md) - Consumption tracking and optimistic write pattern details
 - [Queue-Processor-Trigger-Improvements.md](../design/Queue-Processor-Trigger-Improvements.md) - Heartbeat locks and multi-processor architecture
 - [architecture.md](../architecture.md) - Complete DynamoDB schema specification

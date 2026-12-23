@@ -13,8 +13,8 @@ execution status alone misses throttles. We read the terminal records.
 
 Lever: TPM exhaustion via large-input prompts (few requests, real 429s, small SFN
 footprint). Prompts stay <256KB (Step Functions input limit). The live-benchmark
-models are Claude Sonnet 5.5 and Opus 5.5 on global CRIS; their real quotas
-(6M / 30M TPM) cannot be overloaded at a sane cost, so run them against a synthetic
+models are Claude Sonnet 5.5 and Opus 5.5 on global CRIS; their real quotas are
+usually too large to overload at a sane cost, so run them against a synthetic
 low shaper cap (scripts/create_model_config.py <model> --tpm <cap>).
 
 Usage:

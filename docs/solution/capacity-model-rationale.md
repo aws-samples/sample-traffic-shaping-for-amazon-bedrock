@@ -77,9 +77,6 @@ today:
   high enough to hit the throughput ceiling, so it couldn't see the coordination problem in §1.1.
   Its "burst-dominant" recommendation predates the findings in §2.5-2.6 below and should not be
   followed as-is.
-- **[`../guide/configuration.md`](../guide/configuration.md)'s "Bias capacity toward immediate
-  admission" worked example** (`BURST_FRACTION=0.85 QUEUE_FRACTION=0.10`) sets both lanes nonzero
-  and is wrong under this framing.
 
 ---
 
@@ -103,7 +100,7 @@ and set the first concrete capacity split — burst 50% / queue 40% / buffer 10%
 labeled a **conservative estimate** to be tuned once load-tested.
 [Leaky-Bucket-Optimization.md](design/Leaky-Bucket-Optimization.md) is the design basis for that
 split: burst and queue as *independently managed* capacities, each checked by a different
-component (Budget Manager vs. Queue Processor) — a clean separation of concerns that, years
+component (Budget Manager vs. Queue Processor) — a clean separation of concerns that, months
 later, turns out to be exactly the property that makes the coordination gap in §1.1 possible.
 
 ### 2.3 The counter-gate generation — and why it was later undone
@@ -140,16 +137,15 @@ findings (§2.5-2.6) depend on.
 
 ### 2.5 The queue-drain pacer was blind, then fixed, then the real problem showed up
 
-This part of the history predates this repo's public git log — it happened in this project's
-private pre-publish development, so there's no linkable doc in this repo, but it's worth recording
-here because it's the direct evidence behind §1.1:
+There is no linked doc for this part of the history; it is recorded here because it is the direct
+evidence behind §1.1:
 
 - **2026-07-13/14 — broken pacer.** A live incident found the queue processor's token-rate gate was
   effectively blind: a capacity-calculation bug always reported full capacity, and a separate
   code path fed it a zero token estimate. The queue drained open-loop, with no real rate control,
   and threw over a thousand Bedrock throttles on one model. Fixed by moving to a token-aware
   sliding-window pacer.
-- **2026-07-20 — undershoot, once the pacer was honest.** With the fix in place, an 8M-TPM model
+- **2026-07-20 — undershoot, once the pacer worked.** With the fix in place, an 8M-TPM model
   configured with a 50/45/5 split (burst 4M + queue 3.6M, expecting roughly 7.6M/min combined)
   sustained only ~3.9-4.0M/min — matching the burst lane's regeneration rate *alone*. The queue
   lane wasn't adding throughput on top of burst; it was invisibly capped by the same real ceiling
@@ -165,7 +161,7 @@ The even-spacing pacer (Gate 5) described in
 control... the sliding windows alone allowed sub-second bursts that throttled" is the surviving,
 current-generation descendant of the 2026-07-13/14 fix.
 
-### 2.6 Quota cache as source of truth (2026-09-16, this branch)
+### 2.6 Quota cache as source of truth (2026-09-16)
 
 Most recently, `MODEL_MAP` (a hand-maintained alias table of default RPM/TPM values) was retired
 as a *correctness* dependency. Real per-account Bedrock quotas are account-specific and change
@@ -173,4 +169,5 @@ over time — a hardcoded table can't track that. `get_bedrock_quotas.py` now re
 into `.bedrock_quota_cache.json`, and `create_model_config.py` resolves TPM as `--tpm` override >
 cache, full stop — no third fallback tier. This is a related but distinct theme from the
 burst/queue lane story: it's about *where quota numbers come from*, not *how admission is paced*
-once you have them.
+once you have them. In 2026-12 the Nova 2 Lite output burndown was corrected from 1x to 8x after
+`EstimatedTPMQuotaUsage` matched input + output × 8.

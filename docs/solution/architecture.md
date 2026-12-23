@@ -15,12 +15,10 @@ A distributed rate limiter for Amazon Bedrock built entirely on AWS-native servi
 Lambda, Step Functions, EventBridge, API Gateway, S3). It solves the GenAI traffic-spike problem
 by **queueing** requests that exceed a model's quota instead of rejecting them — trading latency
 for reliability so async workloads see high success rates with no client-side throttle storms.
-Every request resolves to exactly one honest, client-readable terminal outcome.
+Every request resolves to exactly one client-readable terminal outcome.
 
-> Diagrams: `architecture/traffic-shaper-architecture.drawio` (editable source),
-> `architecture/current-state-architecture.svg`, `architecture/future-state-architecture.svg`.
-> The SVGs predate the sliding-window admission gate and the honest-outcomes layer described
-> below; regenerate from the `.drawio` before relying on them for the current design.
+> Diagrams: `architecture/traffic-shaper-architecture-v2.svg` and
+> `architecture/current-state-flow.svg`, each with its editable `.drawio` source beside it.
 
 ---
 
@@ -29,16 +27,20 @@ Every request resolves to exactly one honest, client-readable terminal outcome.
 | Component | Role |
 |-----------|------|
 | **API Gateway** | `POST /invoke` ingress (`AWS_IAM` / SigV4). Integrates *directly* with Step Functions `StartExecution` via an `AwsIntegration` — no ingress Lambda, so the front door cannot throttle like a Lambda pool. `GET /result/{request_id}` is a separate method. A **regional** WAFv2 Web ACL is associated with the `prod` stage. |
-| **Step Functions workflow** | One Standard state machine per request: `ReserveBudget` (`waitForTaskToken`) → `Success`. 65-minute execution timeout (must exceed the 60-minute queue-item TTL). X-Ray tracing enabled. |
+| **Step Functions workflow** | One Standard execution per request: `ReserveBudget` (`waitForTaskToken`) → `Success`. 65-minute execution timeout (must exceed the 60-minute queue-item TTL). X-Ray tracing enabled. |
 | **Budget Manager Lambda** | Admission gate. Reads recent consumption over a sliding window; admits (invokes Bedrock Processor) or enqueues overflow. |
-| **Bedrock Processor Lambda** | Backend-aware Bedrock caller for both immediate and queued paths. Reconciles token estimates to actuals, persists the completion to S3, writes the terminal status, then sends the SFN task callback. |
+| **Bedrock Processor Lambda** | Backend-aware Bedrock caller for both immediate and queued paths. Reconciles token estimates to actuals, persists the completion to S3, writes the terminal status, then sends the SFN task callback. It uses a 280 s Bedrock read timeout and skips the call when the request already has a terminal status, so an async retry cannot spend tokens twice. |
 | **Queue Processor Lambda** | Event-driven, single-owner (lock-guarded) background drain. Paces dequeued items with in-memory rate gates and forwards each to Bedrock Processor. |
-| **Finalizer Lambda** | EventBridge target on SFN execution-status changes (`FAILED`/`TIMED_OUT`/`ABORTED`). Records an honest terminal outcome for the rare paths where no per-request writer committed one. |
+| **Finalizer Lambda** | EventBridge target on SFN execution-status changes (`FAILED`/`TIMED_OUT`/`ABORTED`). Records a terminal outcome for the rare paths where no per-request writer committed one. |
 | **Outcome Stream Lambda** | DynamoDB Streams handler. The single authoritative emitter of the `RequestOutcome` metric — projects each committed terminal transition into exactly one EMF data point. |
 | **Result Lambda** | `GET /result/{request_id}` poll endpoint: reads the terminal-status item, presigns the S3 output. No `states:*` calls. |
 | **DynamoDB single table** | Unified state: model configuration, burst/queue consumption records, queue items, processor locks, and per-request terminal status. Streams enabled (`NEW_AND_OLD_IMAGES`). |
 | **S3 output bucket** | Holds inference completion bodies (KMS-encrypted, 2-day lifecycle expiry). The status item stores only an `output_ref`; `/result` presigns it. |
 | **DLQ (SQS)** | Captures failed Bedrock invocations for inspection. |
+
+Every function and the shared layer default to arm64. Bedrock Processor defaults to 256 MB,
+Queue Processor to 512 MB and Budget Manager to 1024 MB; the CDK context keys are listed under
+"Lambda sizing" in [configuration.md](../guide/configuration.md).
 
 ---
 
@@ -98,30 +100,24 @@ execution carrying `source: immediate|queued` for analytics.
 
 ## 3. Admission gate — sliding-window consumption read
 
-The correctness core is a **sliding-window read over the consumption records**, not an atomic
-counter. Admission is a *read* of recent consumption; the consumption records are the single
-source of truth (`dynamo.py::put_allocation` → `_enforce_window_gate`).
-
-> **This replaced an earlier `TransactWriteItems` atomic-counter gate with write-sharding
-> (ADR-004/005).** The counter items were the DynamoDB single-partition hotspot that pinned burst
-> throughput far below budget; the window-read gate removed them entirely. The ADRs describe that
-> superseded design; the sliding-window model that is actually implemented is described here and in
-> §11 below.
+Admission is a **sliding-window read over the consumption records**, not an atomic counter. The
+consumption records are the single source of truth (`dynamo.py::put_allocation` →
+`_enforce_window_gate`).
 
 ### How it works
 
-On every reserve, Budget Manager issues **one strongly-consistent query** of the last
+On every reserve, Budget Manager issues **one strongly consistent, paginated query** of the last
 `LONG_WINDOW_SECONDS` (default **15 s**) of the `MODEL#{model_id}#BURST#CONSUMPTION` partition,
 then admits iff the request's token estimate, added to recent consumption, fits **both** windows:
 
 | Window | Cap | Purpose |
 |--------|-----|---------|
 | **2 s** (`SHORT_WINDOW_SECONDS`) | `regen_rate × 2` tokens **and** `rps × 2` requests | rate smoothing — keeps dispatch under Bedrock's sub-minute token bucket |
-| **15 s** (`LONG_WINDOW_SECONDS`) | `regen_rate × 15` tokens **and** `rps × 15` requests | accuracy horizon — long enough that reconciled *actuals* dominate the window (Bedrock latency ~7.5 s < 15 s) |
+| **15 s** (`LONG_WINDOW_SECONDS`) | `regen_rate × 15` tokens **and** `rps × 15` requests | accuracy horizon — long enough that reconciled *actuals* dominate the window (typical Bedrock latency is a few seconds, under the 15 s window) |
 
 On admit, Budget Manager writes the consumption record with the **estimate** (a single
-`put_item`); Bedrock Processor overwrites it with the **actual** token usage ~7.5 s later, well
-inside the 15 s window (§5). On any breach it raises `BurstCapacityExceeded` and the caller
+`put_item`); Bedrock Processor overwrites it with the **actual** token usage when the call returns,
+usually inside the 15 s window (§5). On any breach it raises `BurstCapacityExceeded` and the caller
 enqueues. A single request whose estimate cannot fit even an empty long window is rejected up
 front (oversized-request guard).
 
@@ -135,10 +131,10 @@ Lambda's own recent writes but not concurrent uncommitted admits, so concurrent 
 each read the window before the others' writes land — **bounded over-admission** is accepted by
 design. The window horizon *is* the correctness horizon: any drift (crash, over-admit) ages out
 within `LONG_WINDOW_SECONDS`, so **no reconciliation pass is needed for admission correctness**.
-When over-admission does reach Bedrock and throttles, the throttle surfaces as an honest terminal
+When over-admission does reach Bedrock and throttles, the throttle surfaces as a terminal
 `429` (§8) rather than being silently retried.
 
-> **Note on "requeue-on-throttle":** several `dynamo.py` / `budget_manager.py` comments cite
+> **Note on "requeue-on-throttle":** several code comments cite
 > "requeue-on-throttle" as the downstream catch for over-admission. That mechanism (re-enqueue a
 > burst-admitted throttle for a paced retry) was **designed but is NOT implemented** — the
 > current behavior is throttle → terminal `429` + DLQ for both paths
@@ -182,7 +178,7 @@ PK: pk (STRING)   SK: sk (STRING)   TTL: ttl (NUMBER)   Stream: NEW_AND_OLD_IMAG
 4. **Processor locks** — `pk = MODEL#{model_id}#LOCK`, `sk = PROCESSOR#{slot}`. Heartbeat-based,
    `LOCK_TTL = 120 s` for self-healing (see `docs/solution/design/Queue-Processor-Trigger-Improvements.md`).
 
-5. **Request terminal status** — `pk = REQUEST#{request_id}`, `sk = STATUS`. The honest-outcomes
+5. **Request terminal status** — `pk = REQUEST#{request_id}`, `sk = STATUS`. The terminal-outcome
    record (§8): `state ∈ {PENDING,QUEUED,SUCCEEDED,FAILED}`, `reason`, precomputed `http_status`,
    `output_ref` (S3 pointer, never the body), `tenant_id`, `correlation_id`, `source`, `arm`,
    `attempts`, `duration_ms`, TTL 24 h. **Keyed on `request_id` alone** — `tenant_id` is a stored,
@@ -191,8 +187,7 @@ PK: pk (STRING)   SK: sk (STRING)   TTL: ttl (NUMBER)   Stream: NEW_AND_OLD_IMAG
 6. **Invocation errors** — `pk = MODEL#{model_id}#INVOCATION#ERRORS`, `sk = {timestamp_ms}#{request_id}`,
    TTL 7 days. Debug breadcrumbs written by the queue processor on per-item failures.
 
-There are **no admission-counter items** in the current design (removed with ADR-004/005's counter
-gate; see §3 and §11).
+There are **no admission-counter items** in the current design.
 
 ---
 
@@ -201,13 +196,15 @@ gate; see §3 and §11).
 Admission gates on a **pre-call estimate** because Bedrock deducts quota up front. Budget Manager
 estimates input tokens from prompt UTF-8 byte length (`bytes_per_token`, +10% safety margin) and
 output tokens from `max_tokens` (× `output_token_burndown_rate` on the runtime combined-TPM path;
-1:1 on the mantle split-quota path). The estimate is written onto the consumption record and
+1:1 on the mantle split-quota path). The rate is derived per model; Nova 2 Lite is 8x, measured
+against `EstimatedTPMQuotaUsage`, and `--burndown` overrides it (see
+[configuration.md](../guide/configuration.md)). The estimate is written onto the consumption record and
 carried onto the queue item.
 
 After a successful call, Bedrock Processor **reconciles the record to actuals**
 (`reconcile_consumption`): the runtime Converse response returns `usage.inputTokens` /
 `usage.outputTokens`, and the mantle/OpenAI paths return `usage.input_tokens` /
-`usage.output_tokens`. The over-counted estimate is overwritten with real usage ~7.5 s in, so the
+`usage.output_tokens`. The over-counted estimate is overwritten with real usage when the call returns, so the
 next window read (§3) paces on truth rather than the ceiling. Reconciliation is best-effort — a
 miss simply ages out of the 15 s window.
 
@@ -255,14 +252,14 @@ self-heals three ways:
    admission correctness does **not** depend on any sweep (§3).
 2. **Orphaned consumption records** are reclaimed by their 60 s DynamoDB TTL.
 3. **Expired queue items** are terminalized **inline in the dequeue path** (`batch_dequeue_items`):
-   an item past its `expires_at` gets an honest `FAILED` / `queue_expired` / `504` terminal status
+   an item past its `expires_at` gets a `FAILED` / `queue_expired` / `504` terminal status
    (idempotent — §8) and its row is deleted, so the drain never spends Bedrock quota on a
    logically-expired request. Items whose held execution simply times out are covered by the
    Finalizer (§8).
 
 ---
 
-## 8. Honest outcomes — one terminal per request
+## 8. Terminal outcomes — one per request
 
 Every request resolves to exactly one client-readable terminal outcome, recorded durably before
 the client is told anything conclusive. This closes the pathology where an
@@ -353,7 +350,7 @@ reject non-default sampling params, so `temperature`/`top_p`/`top_k` are strippe
 
 The upstream distinction is: **429 = account rate/TPM quota exceeded; 503 = model serving capacity
 exceeded ("rate exceeds available capacity").** How the shaper maps that to its own terminal
-`reason` differs by backend, and this is load-bearing:
+`reason` differs by backend:
 
 - **Runtime Converse path:** only `ThrottlingException` / `TooManyRequestsException` /
   `ServiceQuotaExceededException` are classified `throttled` (→ terminal `429`). Every other error
@@ -382,8 +379,10 @@ Metrics are emitted as CloudWatch EMF to stdout, namespace `BedrockShaper`, serv
 - `RequestsProcessed` / `BedrockThrottles` (Bedrock Processor) — operational counters dimensioned
   by admission `source` (immediate vs queued), answering "which path throttles."
 - `InputTokens` / `OutputTokens` — actual usage per call.
-- `BedrockLatency`, `RequestQueued`, `ProcessingRate`, `RequeuedOnThrottle`,
-  `CircuitBreakerTripped`, `OrphanedRecordsSwept`.
+- `BedrockLatency`, `RequestQueued`, `ProcessingRate`, `CircuitBreakerTripped`.
+
+The dashboard also graphs `OrphanedRecordsSwept`, `BurstUtilization` and `QueueUtilization`,
+which no current code path emits, so those series stay empty.
 
 Correlation IDs thread through all Lambdas; X-Ray tracing is enabled on the state machine.
 
@@ -394,12 +393,11 @@ Correlation IDs thread through all Lambdas; X-Ray tracing is enabled on the stat
 - **Canonical decisions:** `docs/solution/adr/` — ADR-001 (phased approach) → ADR-002 (MVP) →
   ADR-003 (production-ready leaky-bucket) → ADR-004 (counter write-sharding) → ADR-005
   (consumption-read elimination).
-- **Superseded design:** ADR-004/005 describe the `TransactWriteItems` atomic-counter admission
-  gate with RPM write-sharding. That design was replaced by the **sliding-window consumption read**
-  (§3), now implemented in `dynamo.py::put_allocation`. Read the ADRs for the historical reasoning;
-  read this doc for current behavior.
+- **Superseded designs:** the ADRs and design notes describe earlier mechanisms (write-then-verify,
+  the `TransactWriteItems` counter gate, multi-processor slots). Read them for the reasoning; read
+  this doc for current behavior.
 - **Design rationale notes:** `docs/solution/design/` (indexed in
   `docs/solution/design/README.md`) — leaky-bucket optimization, queue-processor triggers, and
   hot-partition fix validation.
 - **Operating the shaper:** `docs/solution/runbook.md`. **Cost:** `docs/solution/cost-model.md`.
-  **Roadmap:** `docs/solution/production-hardening.md`. **Load testing:** `docs/testing/`.
+  **Historical hardening plan:** `docs/solution/production-hardening.md`. **Load testing:** `docs/testing/`.
