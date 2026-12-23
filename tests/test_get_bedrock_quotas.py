@@ -21,31 +21,31 @@ from get_bedrock_quotas import (  # noqa: E402
     match_profile_driven_quotas,
 )
 
-BASE_MODEL_ID = "anthropic.claude-sonnet-5"
+BASE_MODEL_ID = "anthropic.claude-sonnet-5-5"
 
 MODELS = [
     {
         "modelId": BASE_MODEL_ID,
         "providerName": "Anthropic",
-        "modelName": "Claude Sonnet 5",
+        "modelName": "Claude Sonnet 5.5",
     },
 ]
 
 QUOTAS = [
     {
-        "QuotaName": "Global cross-region model inference tokens per minute for Anthropic Claude Sonnet 5",
-        "Value": 4_000_000,
+        "QuotaName": "Global cross-region model inference tokens per minute for Anthropic Claude Sonnet 5.5",
+        "Value": 6_000_000,
     },
     {
-        "QuotaName": "Cross-region model inference tokens per minute for Anthropic Claude Sonnet 5",
+        "QuotaName": "Cross-region model inference tokens per minute for Anthropic Claude Sonnet 5.5",
         "Value": 400_000,
     },
     {
-        "QuotaName": "Global cross-region model inference requests per minute for Anthropic Claude Sonnet 5",
+        "QuotaName": "Global cross-region model inference requests per minute for Anthropic Claude Sonnet 5.5",
         "Value": 4_000,
     },
     {
-        "QuotaName": "Cross-region model inference requests per minute for Anthropic Claude Sonnet 5",
+        "QuotaName": "Cross-region model inference requests per minute for Anthropic Claude Sonnet 5.5",
         "Value": 400,
     },
 ]
@@ -53,13 +53,13 @@ QUOTAS = [
 INFERENCE_PROFILES = [
     {
         "inferenceProfileId": f"global.{BASE_MODEL_ID}",
-        "inferenceProfileName": "global-sonnet-5",
+        "inferenceProfileName": "global-sonnet-5-5",
         "status": "ACTIVE",
         "baseModelId": BASE_MODEL_ID,
     },
     {
         "inferenceProfileId": f"us.{BASE_MODEL_ID}",
-        "inferenceProfileName": "us-sonnet-5",
+        "inferenceProfileName": "us-sonnet-5-5",
         "status": "ACTIVE",
         "baseModelId": BASE_MODEL_ID,
     },
@@ -72,7 +72,7 @@ def test_global_and_regional_profiles_never_cross_contaminate():
     entry = results[BASE_MODEL_ID]
 
     # Each pool got its own, distinct value.
-    assert entry["tpm"]["global_cross_region"] == 4_000_000
+    assert entry["tpm"]["global_cross_region"] == 6_000_000
     assert entry["tpm"]["cross_region"] == 400_000
     assert entry["rpm"]["global_cross_region"] == 4_000
     assert entry["rpm"]["cross_region"] == 400
@@ -147,8 +147,8 @@ def test_profiles_cache_keeps_each_profile_own_pool():
     assert global_entry["baseModelId"] == BASE_MODEL_ID
     assert global_entry["variant"] == "global_cross_region"
     assert global_entry["providerName"] == "Anthropic"
-    assert global_entry["modelName"] == "Claude Sonnet 5"
-    assert global_entry["tpm"] == 4_000_000
+    assert global_entry["modelName"] == "Claude Sonnet 5.5"
+    assert global_entry["tpm"] == 6_000_000
 
     assert us_entry["baseModelId"] == BASE_MODEL_ID
     assert us_entry["variant"] == "cross_region"

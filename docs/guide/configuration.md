@@ -34,8 +34,9 @@ which map to `create_model_config.py` flags:
 
 Flags accepted directly by `create_model_config.py` but **not** wired as make
 variables (use them by editing the command, or extend the Makefile):
-`--buffer-fraction`, `--bytes-per-token`, `--short-window-sec`,
-`--long-window-sec`, `--backend`, `--api-style`, `--itpm`, `--otpm`.
+`--buffer-fraction`, `--bytes-per-token`, `--burndown`, `--short-window-sec`,
+`--long-window-sec`, `--backend`, `--api-style`, `--itpm`, `--otpm`. `--burndown` overrides the
+derived `output_token_burndown_rate`.
 
 > **Known drift — do not use `COUNTER_SHARDS` or `MAX_BURST_MULTIPLIER`.** The
 > Makefile advertises `COUNTER_SHARDS` and `MAX_BURST_MULTIPLIER` variables (and
@@ -124,7 +125,7 @@ RPM gate never binds and admission paces purely on TPM.
 | `tpm_queue_capacity` | TPM queue-bucket size (`tpm * queue_fraction`). |
 | `tpm_queue_regeneration_rate` | TPM queue refill rate (tokens/sec). |
 | `tpm_buffer_capacity` | TPM safety holdback (`tpm * buffer_fraction`). |
-| `output_token_burndown_rate` | Output-token multiplier for TPM accounting. Derived per-model by `derive_default_burndown()` in the script — see that function's docstring for the current per-model-family rates, and AWS's [token-burndown documentation](https://docs.aws.amazon.com/bedrock/latest/userguide/quotas-token-burndown.html) for the underlying rule. As of this writing it's three buckets on the runtime backend: a specific Anthropic point release at the top rate, the rest of the current Anthropic + all runtime-reachable OpenAI models at a middle rate, and older Anthropic models at a lower rate; `mantle` backend is always `1.0` (Mantle gates oTPM directly, so burndown accounting is unnecessary). |
+| `output_token_burndown_rate` | Output-token multiplier for TPM accounting. Derived per-model by `derive_default_burndown()` in the script — see that function's docstring for the current per-model-family rates, and AWS's [token-burndown documentation](https://docs.aws.amazon.com/bedrock/latest/userguide/quotas-token-burndown.html) for the underlying rule. As of this writing it's three buckets on the runtime backend: a specific Anthropic point release at the top rate, the rest of the current Anthropic + all runtime-reachable OpenAI models at a middle rate, and older Anthropic models at a lower rate; Nova 2 Lite is `8.0` (measured in `EstimatedTPMQuotaUsage`; AWS documents 1:1); `mantle` backend is always `1.0` (Mantle gates oTPM directly, so burndown accounting is unnecessary). |
 | `bytes_per_token` | Bytes-per-token ratio used to estimate input tokens before the call. Derived by `derive_default_bytes_per_token()`: `3.0` for Nova, `4.0` for every other model including Claude. The Nova value is empirically validated (a 2026-07-10 load-test finding, cited in the function's docstring); the Claude/default `4.0` value is **not independently validated** anywhere in this repo or in public AWS documentation — treat it as an open question, not a settled fact, until someone runs that validation. |
 
 ### Queue and admission window

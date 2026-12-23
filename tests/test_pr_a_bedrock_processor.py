@@ -108,7 +108,7 @@ def _seed_status(table, request_id, state):
 
 EVENT = {
     "task_token": "token-1",  # nosec B105  # test placeholder SFN task token, not a secret
-    "model_id": "us.anthropic.claude-haiku-4-5",
+    "model_id": "global.anthropic.claude-sonnet-5-5",
     "request_id": "req-1",
     "tenant_id": "tenant-1",
     "correlation_id": "corr-1",

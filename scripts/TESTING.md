@@ -258,6 +258,12 @@ make test-budget-manager ARGS="--model nova-lite --num-requests 200 --max-worker
 
 Run `make help` (see the [`Makefile`](../Makefile)) for the full Make command reference and debug sequence.
 
+### Live-benchmark models
+
+`burst_benchmark.py` and `throttle_benchmark.py` default to Claude Sonnet 5.5 and Opus 5.5 on
+global CRIS (`global-sonnet-5-5`, `global-opus-5-5`). Their real quotas are too high to overload cheaply, so cap
+the shaper low first: `python scripts/create_model_config.py global-sonnet-5-5 --tpm 50000`.
+
 ---
 
 ## Tier 5 — Sustained Load & Soak
