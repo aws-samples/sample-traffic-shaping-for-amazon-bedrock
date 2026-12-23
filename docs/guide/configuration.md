@@ -269,3 +269,20 @@ make inspect-config MODEL=opus-5
 
 `inspect-config` (and all `inspect-*` commands) accept `MODEL=<alias>`, defaulting
 to `opus`.
+
+---
+
+## Lambda sizing (deploy-time context)
+
+These are CDK context keys, not `CONFIG` fields: pass them to `cdk deploy -c key=value`. The stack
+validates them at synth, so a bad value fails the synth rather than the deploy.
+
+| Context key | Default | Meaning |
+|-------------|---------|---------|
+| `lambda_architecture` | `arm64` | `arm64` or `x86_64`, applied to every function. The shared layer is pure Python and declares both either way. |
+| `bedrock_processor_memory_mb` | `256` | Bedrock Processor memory, 128 to 10240 MB. |
+| `queue_processor_memory_mb` | `512` | Queue Processor memory, 128 to 10240 MB. |
+| `processor_memory_mb` | unset | Older shared key. When set, it is the default for both processors. |
+
+`-c lambda_architecture=x86_64 -c processor_memory_mb=512` restores the sizing from before these
+keys existed.

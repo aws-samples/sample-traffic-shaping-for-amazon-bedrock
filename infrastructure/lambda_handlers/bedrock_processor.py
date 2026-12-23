@@ -9,6 +9,10 @@ from botocore.config import Config
 from botocore.exceptions import ClientError
 
 from shared_service import DynamoService, client_for
+from shared_service.bedrock_client import (
+    BEDROCK_CONNECT_TIMEOUT_SECONDS,
+    BEDROCK_READ_TIMEOUT_SECONDS,
+)
 
 # Environment variables
 SINGLE_TABLE_NAME = os.environ.get("SINGLE_TABLE_NAME")
@@ -25,7 +29,13 @@ if not OUTPUT_BUCKET:
 # throttle surfaces on the first attempt so the shaper's own accounting/DLQ path
 # sees it instead of being blind to backend pressure. total_max_attempts=1 means
 # exactly one attempt (no retries). See docs/testing/results.md (Appendix — "Bug 1 root cause").
-_NO_RETRY_CONFIG = Config(retries={"total_max_attempts": 1, "mode": "standard"})
+# The socket timeouts replace botocore's 60 s read_timeout, which failed any
+# non-streaming call longer than a minute (see shared_service.bedrock_client).
+_NO_RETRY_CONFIG = Config(
+    retries={"total_max_attempts": 1, "mode": "standard"},
+    connect_timeout=BEDROCK_CONNECT_TIMEOUT_SECONDS,
+    read_timeout=BEDROCK_READ_TIMEOUT_SECONDS,
+)
 
 # Pre-invoke arrival jitter (milliseconds). The queue processor paces the async
 # INVOKE of this Lambda evenly (Gate 5 spaces submits ~65ms apart), but AWS's
@@ -581,6 +591,33 @@ def handler(event, context):
             taskToken=task_token, error="ValidationError", cause="model_id is required"
         )
         return {"statusCode": 400, "error": "model_id is required"}
+
+    # Terminal-status guard: Lambda retries async events (retry_attempts=2), so a
+    # retried event must not re-buy tokens for a request that already has an outcome.
+    # A terminal STATUS means the callback was already sent (SendTask* runs only after
+    # the terminal write commits) or the execution is closed (finalizer, queue expiry),
+    # so send nothing on the token: a second callback is either rejected or would
+    # contradict the recorded outcome. The one gap, a crash between the terminal write
+    # and the callback, ends at the SFN timeout, where the finalizer loses the
+    # exactly-once race and the recorded outcome stands. Fail open on a read error.
+    try:
+        prior_state = dynamo_service.get_request_state(request_id)
+    except Exception as state_err:
+        print(f"WARNING: terminal-status guard read failed, proceeding: {state_err}")
+        prior_state = None
+    if prior_state and prior_state not in DynamoService.NON_TERMINAL_STATES:
+        print(
+            f"Skipping Bedrock call: request_id={request_id} is already {prior_state}, "
+            f"correlation_id={correlation_id}"
+        )
+        return {
+            "statusCode": 200,
+            "body": {
+                "message": "request already terminal, Bedrock call skipped",
+                "request_id": request_id,
+                "state": prior_state,
+            },
+        }
 
     try:
         # Resolve request_payload from execution_arn if not provided directly.
