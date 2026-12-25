@@ -10,12 +10,12 @@ setup(
     # Pinned to exact tested versions (mirrors requirements.txt) for reproducible,
     # supply-chain-safe installs. Bump deliberately; keep in sync with requirements.txt.
     install_requires=[
-        "boto3==1.44.20",
-        "aws-cdk-lib==2.273.0",
+        "boto3==1.45.7",
+        "aws-cdk-lib==2.279.0",
         "constructs==10.8.1",
         # Security floor for a transitive dependency: CVE-2026-69247 /
         # GHSA-g6cj-pr64-35w5 affects cryptography 49.0.0; 50.0.0 is the fix.
-        "cryptography==50.0.2",
+        "cryptography==51.0.1",
     ],
     extras_require={
         "test": [
@@ -26,7 +26,7 @@ setup(
         ],
         "dev": [
             "black==26.10.1",
-            "mypy==2.4.1",
+            "mypy==2.5.0",
         ],
     },
 )
