@@ -41,6 +41,8 @@ service noise, correctly captured by the DLQ — not a shaper defect.
 
 ## The fix chain (each root cause eliminated)
 
+**Note:** fixes 1 and 3 (the counter gate) were later replaced by the sliding-window read; fixes 2 (1024 MB) and 4 (unreserved) are still in place.
+
 1. **DynamoDB hot-partition READ** ([ADR-005](../adr/ADR-005-consumption-read-elimination.md)):
    admission previously re-summed every consumption record in the 60s window per request
    (O(records)/request, single partition, ~3000 RCU/s ceiling). TPM enforcement moved into

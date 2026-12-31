@@ -1,7 +1,7 @@
 # ADR-002: MVP Implementation and Beyond
 
 ## Status
-Accepted
+Accepted, later superseded in part by ADR-003 and the current design in [architecture.md](../architecture.md). "Current" below means 2026-02.
 
 ## Date
 2026-02-01
@@ -56,11 +56,11 @@ Step Functions Workflow:
 - Rate limiting works, but at the cost of dropping requests
 
 **Problems with Phase 0:**
-- ❌ Requests get swallowed when quota exhausted
-- ❌ No mechanism to handle traffic spikes
-- ❌ Poor user experience (silent failures)
-- ❌ Wasted opportunities (requests could be processed later)
-- ❌ Defeats the purpose of having a semaphore (should queue, not drop)
+- Requests get swallowed when quota exhausted
+- No mechanism to handle traffic spikes
+- Poor user experience (silent failures)
+- Wasted opportunities (requests could be processed later)
+- Defeats the purpose of having a semaphore (should queue, not drop)
 
 **Why Phase 1 is needed:**
 The semaphore pattern is incomplete without a queue. Rate limiting alone just drops requests—we need queue processing to handle spikes gracefully and ensure all requests eventually execute.
@@ -105,11 +105,11 @@ Background Process (Event-Driven Queue Processing):
 The Queue Processor is triggered by EventBridge only when the first item is enqueued, not on a fixed schedule.
 
 **Why Event-Driven > Polling Every 1 Second:**
-- ✅ **Cost Efficiency** - Lambda only runs when there's work to do (not continuously)
-- ✅ **Testing Simplicity** - No race conditions from multiple scheduled invocations
-- ✅ **No Concurrent Processors** - Single invocation processes entire queue in loop
-- ✅ **Faster Response** - Immediate trigger when queue has items (no 1-second delay)
-- ✅ **Cleaner Architecture** - Event-driven is more idiomatic for AWS serverless
+- **Cost Efficiency** - Lambda only runs when there's work to do (not continuously)
+- **Testing Simplicity** - No race conditions from multiple scheduled invocations
+- **No Concurrent Processors** - Single invocation processes entire queue in loop
+- **Faster Response** - Immediate trigger when queue has items (no 1-second delay)
+- **Cleaner Architecture** - Event-driven is more idiomatic for AWS serverless
 
 **Idempotency Lock:**
 - Prevents multiple Queue Processors from running simultaneously
@@ -126,31 +126,31 @@ The Queue Processor is triggered by EventBridge only when the first item is enqu
 
 Phase 1 represents a **complete, validated MVP** demonstrating the core queue-based semaphore approach, exercised through comprehensive load testing (production deployment requires additional security review and hardening):
 
-- ✅ **Load Testing Completed** - 125 concurrent requests tested against live Bedrock API
-- ✅ **100% Success Rate** - All requests processed successfully (vs. 93-95% with direct calls) — based on internal load testing (N=125 requests; see [`docs/testing/results.md`](../../testing/results.md))
-- ✅ **Zero Throttling** - No Bedrock throttling errors under load
-- ✅ **Predictable Behavior** - Queue depth grows during spike, drains steadily
-- ✅ **Cost-Effective** - Event-driven architecture minimizes Lambda execution time
-- ✅ **Proof of Concept Validated** - Queue-based semaphore approach proven superior to retry logic
+- **Load Testing Completed** - 125 concurrent requests tested against live Bedrock API
+- **100% Success Rate** - All requests processed successfully (vs. 93-95% with direct calls) — based on internal load testing (N=125 requests; see [`docs/testing/results.md`](../../testing/results.md))
+- **Zero Throttling** - No Bedrock throttling errors under load
+- **Predictable Behavior** - Queue depth grows during spike, drains steadily
+- **Cost-Effective** - Event-driven architecture minimizes Lambda execution time
+- **Proof of Concept Validated** - Queue-based semaphore approach proven superior to retry logic
 
 See [load-test results](../../testing/results.md) for detailed load testing methodology and results.
 
 **What this proves:**
-- ✅ Queue mechanics work correctly under load
-- ✅ Budget allocation/release works atomically
-- ✅ Controlled throughput during spikes
-- ✅ No retry storms or thundering herd
-- ✅ Predictable queue processing
-- ✅ All requests eventually execute (no dropped requests)
-- ✅ Foundation Model calls are rate-limited correctly
-- ✅ Event-driven architecture is cost-effective and reliable
-- ✅ **The approach works in production scenarios**
+- Queue mechanics work correctly under load
+- Budget allocation/release works atomically
+- Controlled throughput during spikes
+- No retry storms or thundering herd
+- Predictable queue processing
+- All requests eventually execute (no dropped requests)
+- Foundation Model calls are rate-limited correctly
+- Event-driven architecture is cost-effective and reliable
+- **The approach works in production scenarios**
 
 **Current Limitations:**
-- ⚠️ Queued requests execute outside Step Functions (reduced observability)
-- ⚠️ **No prompt passing mechanism** - Queue Processor uses hardcoded prompt (solved in Phase 3)
-- ⚠️ Single Queue Processor (idempotency lock prevents horizontal scaling)
-- ⚠️ 60-second lock timeout may cause orphaned requests with large queues
+- Queued requests execute outside Step Functions (reduced observability)
+- **No prompt passing mechanism** - Queue Processor uses hardcoded prompt (solved in Phase 3)
+- Single Queue Processor (idempotency lock prevents horizontal scaling)
+- 60-second lock timeout may cause orphaned requests with large queues
 
 **Success Metrics:**
 - Queue depth grows during spike, drains steadily
@@ -218,11 +218,11 @@ Same event-driven queue processor architecture as Phase 1, with optimizations an
 - Incremental complexity based on actual needs
 
 **What Phase 2 Proves:**
-- ✅ System can handle production-scale workloads efficiently
-- ✅ Performance is acceptable for real-world use cases
-- ✅ System is observable and debuggable in production
-- ✅ Configuration is flexible for different deployment scenarios
-- ✅ Technical debt is manageable for long-term maintenance
+- System can handle production-scale workloads efficiently
+- Performance is acceptable for real-world use cases
+- System is observable and debuggable in production
+- Configuration is flexible for different deployment scenarios
+- Technical debt is manageable for long-term maintenance
 
 **Success Metrics:**
 - Load test execution time reduced by 50%+ (target: <50 seconds for 125 requests)
@@ -295,11 +295,11 @@ Background Process (Event-Driven Queue Processing):
 **What Phase 3 Solves:**
 
 **Critical Limitations from Phase 1:**
-- ✅ **Prompt Passing** - User prompts now flow through the entire system
-- ✅ **Unified Observability** - All executions visible in Step Functions (no split paths)
-- ✅ **Efficient Resource Usage** - No blocking Lambdas (Step Functions paused, not running)
-- ✅ **Complete Architecture** - Full semaphore pattern with callback resumption
-- ✅ **Simplified Integration** - Applications just start Step Functions and wait
+- **Prompt Passing** - User prompts now flow through the entire system
+- **Unified Observability** - All executions visible in Step Functions (no split paths)
+- **Efficient Resource Usage** - No blocking Lambdas (Step Functions paused, not running)
+- **Complete Architecture** - Full semaphore pattern with callback resumption
+- **Simplified Integration** - Applications just start Step Functions and wait
 
 **Implementation Changes:**
 
@@ -321,12 +321,12 @@ Background Process (Event-Driven Queue Processing):
 - Unified monitoring and debugging experience
 
 **What Phase 3 Proves:**
-- ✅ Full end-to-end workflow with dynamic prompts
-- ✅ Queued requests eventually execute with correct user input
-- ✅ Efficient resource usage (paused Step Functions don't consume resources)
-- ✅ Complete value proposition of semaphore pattern
-- ✅ Complete, validated architecture for the described use cases (production deployment requires additional security review and hardening)
-- ✅ Simple application integration (just start Step Functions)
+- Full end-to-end workflow with dynamic prompts
+- Queued requests eventually execute with correct user input
+- Efficient resource usage (paused Step Functions don't consume resources)
+- Complete value proposition of semaphore pattern
+- Complete, validated architecture for the described use cases (production deployment requires additional security review and hardening)
+- Simple application integration (just start Step Functions)
 
 **Success Metrics:**
 - All requests (immediate and queued) execute with correct prompts
@@ -349,19 +349,19 @@ Phase 3 completes the architecture by solving the prompt passing limitation and 
 ## Consequences
 
 ### Positive
-- ✅ Can deploy and test infrastructure immediately (Phase 1 complete)
-- ✅ Proved core concept with real load testing (100% success rate)
-- ✅ Clear migration path to full architecture (Phases 2-3)
-- ✅ Each phase adds value incrementally
-- ✅ Validated with production workloads early
-- ✅ Reduces risk of over-engineering
-- ✅ Event-driven architecture is cost-effective
+- Can deploy and test infrastructure immediately (Phase 1 complete)
+- Proved core concept with real load testing (100% success rate)
+- Clear migration path to full architecture (Phases 2-3)
+- Each phase adds value incrementally
+- Validated with production workloads early
+- Reduces risk of over-engineering
+- Event-driven architecture is cost-effective
 
 ### Negative
-- ⚠️ Phase 1 executes queued requests outside Step Functions (reduced observability)
-- ⚠️ No prompt passing in Phase 1 (hardcoded prompts)
-- ⚠️ Multiple deployment cycles needed for full architecture
-- ⚠️ Need to explain split execution paths to stakeholders
+- Phase 1 executes queued requests outside Step Functions (reduced observability)
+- No prompt passing in Phase 1 (hardcoded prompts)
+- Multiple deployment cycles needed for full architecture
+- Need to explain split execution paths to stakeholders
 
 ### Neutral
 - Phase 1 is sufficient for spike handling proof and all requests execute

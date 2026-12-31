@@ -1,8 +1,7 @@
 # Testing — Bedrock Traffic Shaper
 
-This is the index for the shaper's testing: **how the tests are structured, where the
-authoritative results live, and how to read a success rate honestly.** Start here, then follow
-the pointers below.
+This is the index for the shaper's tests: how they are structured, where the results live, and how
+to score a success rate.
 
 To understand or operate the shaper itself (rather than test it), see
 [`../solution/architecture.md`](../solution/architecture.md) and
@@ -40,7 +39,7 @@ methodology are consolidated in [`results.md`](results.md).
 
 ---
 
-## The one rule and the honesty gate
+## Two rules for results
 
 Two things are worth internalizing before you run anything or read a result.
 
@@ -50,14 +49,13 @@ deployed stack.** Not a laptop script, not a hand-run `curl`, not a spreadsheet.
 locally with those; **measure** with a load test. *(They also historically served as the executable
 spec of the removed `retry` / `jitter` baseline arms.)*
 
-**Honesty gate — score on the reconciled outcome, never the HTTP code.** The shaper's `/invoke`
+**Score on the reconciled outcome, never the HTTP code.** The shaper's `/invoke`
 ingress maps API Gateway directly onto Step Functions `StartExecution`. That integration returns
 HTTP `200` as soon as the state machine *starts* — **not** when the request *succeeds*. The real
 terminal outcome (queued → drained → Bedrock throttle → DLQ, Lambda-concurrency throttle, or
 queue-TTL expiry) commits *after* that `200` and is invisible to the client. A run that was
 88.6% end-to-end can report ~100% if you trust the HTTP column. **Score on the reconciled
-`RequestOutcome`, correlated by `correlation_id`** — see [`results.md`](results.md) §3 and the
-reconciliation notes below.
+`RequestOutcome`, correlated by `correlation_id`** (see the reconciliation notes below).
 
 ---
 
@@ -68,7 +66,7 @@ reconciliation notes below.
 ```bash
 make deploy                                  # deploy SemaphoreRateLimiterStack
 make create-config MODEL=<model> BURST_CAPACITY=<n>   # set the capacity split for the run
-make clean                                   # reset DynamoDB state (preserves CONFIG)
+make clean                                   # delete all items except CONFIG; idle test stack only
 ```
 
 ### 2. Drive load
@@ -84,7 +82,7 @@ same `/invoke` contract from a Python worker fleet.
 one plan, three arms — so the admission algorithm was the only variable between arms. Those baseline
 arms were removed in the re-architecture and are no longer runnable.)*
 
-### 3. Verify honestly, not by HTTP 200
+### 3. Verify by reconciled outcome, not HTTP 200
 
 ```bash
 make inspect-consumption                               # capacity consumption
@@ -124,7 +122,7 @@ against your confirmed quota.
 
 ---
 
-## Reconciliation notes (getting an honest denominator)
+## Reconciliation notes (getting a correct denominator)
 
 - **`correlation_id` must be globally unique across the whole fleet.** Building it from
   `threadNum + currentTimeMillis()` collides across generator tasks (thread #5 exists in every task,
@@ -135,8 +133,7 @@ against your confirmed quota.
   and the run is void).
 - **Never poll `GET /result/{id}` from the load path.** Polling over the measured ingress inflates
   offered load, can trip the regional WAF rate rule, and inflates `GetItem` cost — corrupting the
-  very thing you are measuring. Score after the run from the EMF `RequestOutcome` reconciliation
-  (or an opt-in webhook). Production clients still poll by default; polling is banned only from the
+  very thing you are measuring. Score after the run from the EMF `RequestOutcome` reconciliation. Production clients still poll by default; polling is banned only from the
   measured load path.
 
 Each run should capture its arm, model, shape, sizing, and ingress mode so it is reproducible and

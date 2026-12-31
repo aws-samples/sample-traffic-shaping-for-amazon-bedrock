@@ -53,13 +53,13 @@ Background Process (EventBridge + Lambda):
 - **All requests eventually execute the model**, either via Step Functions (immediate) or Queue Processor (queued)
 
 **What this proves:**
-- ✅ Queue mechanics work correctly
-- ✅ Budget allocation/release works
-- ✅ Controlled throughput during spikes
-- ✅ No retry storms or thundering herd
-- ✅ Predictable queue processing
-- ✅ All requests eventually execute (via Step Functions or Queue Processor)
-- ✅ Foundation Model calls are rate-limited correctly
+- Queue mechanics work correctly
+- Budget allocation/release works
+- Controlled throughput during spikes
+- No retry storms or thundering herd
+- Predictable queue processing
+- All requests eventually execute (via Step Functions or Queue Processor)
+- Foundation Model calls are rate-limited correctly
 
 **Simplifications:**
 - No priority parameter (default to 1)
@@ -85,9 +85,9 @@ Background Process (EventBridge + Lambda):
 - Keep same Step Functions workflow (no callback yet)
 
 **What this proves:**
-- ✅ Real code works with infrastructure
-- ✅ Service layer integrations work
-- ✅ Monitoring and observability work
+- Real code works with infrastructure
+- Service layer integrations work
+- Monitoring and observability work
 
 ### Phase 3: Full Callback Architecture
 
@@ -130,10 +130,10 @@ Background Process:
 - Phase 3 provides better observability (all executions visible in Step Functions history)
 
 **What this proves:**
-- ✅ Full end-to-end workflow
-- ✅ Queued requests eventually execute
-- ✅ Efficient resource usage (no blocking Lambdas)
-- ✅ Complete value proposition
+- Full end-to-end workflow
+- Queued requests eventually execute
+- Efficient resource usage (no blocking Lambdas)
+- Complete value proposition
 
 ## Migration Path
 
@@ -157,18 +157,18 @@ Background Process:
 ## Consequences
 
 ### Positive
-- ✅ Can deploy and test infrastructure immediately
-- ✅ Proves core concept before full investment
-- ✅ Clear migration path to full architecture
-- ✅ Each phase adds value incrementally
-- ✅ Can validate with real load testing early
-- ✅ Reduces risk of over-engineering
+- Can deploy and test infrastructure immediately
+- Proves core concept before full investment
+- Clear migration path to full architecture
+- Each phase adds value incrementally
+- Can validate with real load testing early
+- Reduces risk of over-engineering
 
 ### Negative
-- ⚠️ Phase 1 executes queued requests outside Step Functions (less observability)
-- ⚠️ Need to explain to stakeholders that Phase 1 has split execution paths
-- ⚠️ Some throwaway code (inline Lambdas)
-- ⚠️ Multiple deployment cycles needed
+- Phase 1 executes queued requests outside Step Functions (less observability)
+- Need to explain to stakeholders that Phase 1 has split execution paths
+- Some throwaway code (inline Lambdas)
+- Multiple deployment cycles needed
 
 ### Neutral
 - Phase 1 is sufficient for spike handling proof and all requests execute

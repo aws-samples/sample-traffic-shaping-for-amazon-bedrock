@@ -612,7 +612,8 @@ class SemaphoreRateLimiterStack(Stack):
         # (default off). Mantle uses a DISTINCT IAM action (bedrock-mantle:CreateInference),
         # not bedrock:InvokeModel. Granted to both lambdas that call Bedrock. Runtime path
         # is unaffected when the flag is absent.
-        if self.node.try_get_context("enable_mantle"):
+        # Compared as a string: `-c enable_mantle=false` arrives as "false", which is truthy.
+        if str(self.node.try_get_context("enable_mantle")).lower() == "true":
             for _lam in (bedrock_processor_lambda, queue_processor_lambda):
                 _lam.add_to_role_policy(
                     iam.PolicyStatement(

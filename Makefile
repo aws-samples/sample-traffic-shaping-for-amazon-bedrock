@@ -7,7 +7,7 @@
 	test-multi-model \
 	soak-test analyze-soak \
 	logs-recent logs-budget-recent logs-queue-recent logs-bedrock-recent logs-errors \
-	set-capacity get-capacity create-config create-starter-configs refresh-quotas \
+	create-config create-starter-configs refresh-quotas \
 	inspect-dlq drain-dlq \
 	dashboard demo demo-profiles demo-ui
 
@@ -71,10 +71,8 @@ help:
 	@echo "Configuration:"
 	@echo "  make create-config MODEL=nova-2-lite              - Create model config with defaults"
 	@echo "  make create-config MODEL=nova-2-lite RPM=10 BURST_CAPACITY=2 - Custom low burst (watch queueing)"
-	@echo "  make create-config MODEL=nova-2-lite RPM=2000 COUNTER_SHARDS=5 - Set RPM and shards"
+	@echo "  make create-config MODEL=nova-2-lite RPM=2000           - Pin an RPM quota"
 	@echo "  make create-starter-configs              - Create/overwrite configs for the curated starter model list"
-	@echo "  make set-capacity CAPACITY=2            - Set token bucket capacity (without redeployment)"
-	@echo "  make get-capacity                       - Get current token bucket capacity"
 	@echo "  make refresh-quotas                     - Dump foundation models + service quotas to .bedrock_quota_cache.json"
 	@echo ""
 	@echo "Dead Letter Queue:"
@@ -95,7 +93,7 @@ help:
 	@echo "    WAF_IP_RATE_LIMIT=10000 WAF_IP_RATE_WINDOW_SEC=60 make deploy  (see README)"
 	@echo ""
 	@echo "Utilities:"
-	@echo "  make clean              - Clean up DynamoDB tables"
+	@echo "  make clean              - Delete every item except model CONFIG rows (queued work too; idle test stacks only)"
 	@echo ""
 
 # Initial setup - create venv, install dependencies, deploy
@@ -184,7 +182,7 @@ tail-bedrock:
 inspect-config:
 	@echo "⚙️  Inspecting model configuration..."
 	@if [ -z "$(MODEL)" ]; then \
-		source .venv/bin/activate && python scripts/inspect_single_table.py --config --model opus; \
+		source .venv/bin/activate && python scripts/inspect_single_table.py --config --model nova-2-lite; \
 	else \
 		source .venv/bin/activate && python scripts/inspect_single_table.py --config --model "$(MODEL)"; \
 	fi
@@ -196,7 +194,7 @@ inspect-queue:
 inspect-queue-single:
 	@echo "📋 Inspecting queue (single table)..."
 	@if [ -z "$(MODEL)" ]; then \
-		source .venv/bin/activate && python scripts/inspect_single_table.py --queue --model opus; \
+		source .venv/bin/activate && python scripts/inspect_single_table.py --queue --model nova-2-lite; \
 	else \
 		source .venv/bin/activate && python scripts/inspect_single_table.py --queue --model "$(MODEL)"; \
 	fi
@@ -204,7 +202,7 @@ inspect-queue-single:
 inspect-consumption:
 	@echo "� Inspecting burst consumption records..."
 	@if [ -z "$(MODEL)" ]; then \
-		source .venv/bin/activate && python scripts/inspect_single_table.py --consumption --model opus --capacity-mode BURST; \
+		source .venv/bin/activate && python scripts/inspect_single_table.py --consumption --model nova-2-lite --capacity-mode BURST; \
 	else \
 		source .venv/bin/activate && python scripts/inspect_single_table.py --consumption --model "$(MODEL)" --capacity-mode BURST; \
 	fi
@@ -212,7 +210,7 @@ inspect-consumption:
 inspect-queue-capacity:
 	@echo "📊 Inspecting queue capacity consumption..."
 	@if [ -z "$(MODEL)" ]; then \
-		source .venv/bin/activate && python scripts/inspect_single_table.py --consumption --model opus --capacity-mode QUEUE; \
+		source .venv/bin/activate && python scripts/inspect_single_table.py --consumption --model nova-2-lite --capacity-mode QUEUE; \
 	else \
 		source .venv/bin/activate && python scripts/inspect_single_table.py --consumption --model "$(MODEL)" --capacity-mode QUEUE; \
 	fi
@@ -220,7 +218,7 @@ inspect-queue-capacity:
 inspect-tpm-consumption:
 	@echo "📊 Inspecting TPM consumption (estimated_tokens in records)..."
 	@if [ -z "$(MODEL)" ]; then \
-		source .venv/bin/activate && python scripts/inspect_single_table.py --consumption --model opus --capacity-mode BURST --show-tpm; \
+		source .venv/bin/activate && python scripts/inspect_single_table.py --consumption --model nova-2-lite --capacity-mode BURST --show-tpm; \
 	else \
 		source .venv/bin/activate && python scripts/inspect_single_table.py --consumption --model "$(MODEL)" --capacity-mode BURST --show-tpm; \
 	fi
@@ -331,30 +329,6 @@ logs-errors:
 	aws logs tail $$QUEUE_PROCESSOR_LOG_GROUP --since 30m --format short | grep -i "error\|exception\|failed" || echo "No errors found"
 
 # Configuration Management
-set-capacity:
-	@if [ -z "$(CAPACITY)" ]; then \
-		echo "❌ Error: CAPACITY not specified"; \
-		echo "Usage: make set-capacity CAPACITY=2"; \
-		echo ""; \
-		echo "Examples:"; \
-		echo "  make set-capacity CAPACITY=2   # 2 tokens (test queueing with 'make test')"; \
-		echo "  make set-capacity CAPACITY=50  # 50 tokens (production capacity)"; \
-		exit 1; \
-	fi
-	@echo "Setting BURST_CAPACITY to $(CAPACITY) tokens..."
-	@source .venv/bin/activate && python scripts/update_burst_capacity.py $(CAPACITY)
-
-get-capacity:
-	@echo "Getting current BURST_CAPACITY..."
-	@if [ ! -f config.env ]; then \
-		echo "❌ config.env not found. Run 'make setup' first."; \
-		exit 1; \
-	fi; \
-	source .venv/bin/activate && \
-	source config.env && \
-	aws lambda get-function-configuration --function-name $$(basename $$BUDGET_MANAGER_ARN) \
-		--query 'Environment.Variables.BURST_CAPACITY' --output text
-
 create-config:
 	@if [ -z "$(MODEL)" ]; then \
 		echo "❌ Error: MODEL not specified"; \
@@ -365,18 +339,16 @@ create-config:
 		echo "  make create-config MODEL=nova-2-lite         # Model defaults"; \
 		echo "  make create-config MODEL=nova-2-lite RPM=10 BURST_CAPACITY=2  # Test queueing"; \
 		echo "  make create-config MODEL=sonnet-5            # Token-only model"; \
-		echo "  make create-config MODEL=nova-2-lite RPM=2000 COUNTER_SHARDS=5  # Set RPM + shards"; \
+		echo "  make create-config MODEL=nova-2-lite RPM=2000  # Pin an RPM quota"; \
 		exit 1; \
 	fi
 	@CMD="source .venv/bin/activate && python scripts/create_model_config.py $(MODEL)"; \
 	if [ -n "$(BURST_CAPACITY)" ]; then CMD="$$CMD --burst-capacity $(BURST_CAPACITY)"; fi; \
 	if [ -n "$(RPM)" ]; then CMD="$$CMD --rpm $(RPM)"; fi; \
 	if [ -n "$(TPM)" ]; then CMD="$$CMD --tpm $(TPM)"; fi; \
-	if [ -n "$(COUNTER_SHARDS)" ]; then CMD="$$CMD --counter-shards $(COUNTER_SHARDS)"; fi; \
 	if [ -n "$(BURST_FRACTION)" ]; then CMD="$$CMD --burst-fraction $(BURST_FRACTION)"; fi; \
 	if [ -n "$(QUEUE_FRACTION)" ]; then CMD="$$CMD --queue-fraction $(QUEUE_FRACTION)"; fi; \
 	if [ -n "$(QUEUE_TARGET_TPM)" ]; then CMD="$$CMD --queue-target-tpm $(QUEUE_TARGET_TPM)"; fi; \
-	if [ -n "$(MAX_BURST_MULTIPLIER)" ]; then CMD="$$CMD --max-burst-multiplier $(MAX_BURST_MULTIPLIER)"; fi; \
 	echo "Creating config for $(MODEL)..."; \
 	eval $$CMD
 
@@ -432,7 +404,9 @@ demo-profiles:
 demo-ui:
 	@source .venv/bin/activate && python scripts/demo_ui.py $(if $(REPLAY),--replay "$(REPLAY)",$(if $(or $(MODEL),$(PROFILE)),--run --model "$(or $(MODEL),nova-2-lite)" --profile "$(or $(PROFILE),default)",--live))
 
-# Clean up DynamoDB tables
+# Deletes every single-table item except model CONFIG rows: queued requests,
+# consumption records and request status. Use it only on an idle test stack.
 clean:
-	@echo "Cleaning up DynamoDB tables..."
+	@echo "WARNING: deleting queued requests, consumption and status records (CONFIG rows kept)."
+	@echo "Executions waiting on a queued request will time out. Idle test stacks only."
 	@source .venv/bin/activate && python scripts/cleanup_tables.py

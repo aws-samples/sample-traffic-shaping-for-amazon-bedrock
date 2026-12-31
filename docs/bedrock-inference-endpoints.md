@@ -2,9 +2,8 @@
 
 A given Bedrock model can be reached through more than one distinct path, and each path
 has its own model-ID convention, its own endpoint, and its own quota. This doc catalogs the
-four paths that matter for this project's `MODEL_MAP` (`scripts/create_model_config.py`),
-so that quota lookups, inference-profile matching, and endpoint selection are done against a
-correct mental model instead of being re-derived from scratch each time.
+four paths that matter for this project's `MODEL_MAP` (`scripts/create_model_config.py`) and
+how quota lookups and inference-profile matching treat each one.
 
 ## The four paths
 
@@ -14,8 +13,8 @@ correct mental model instead of being re-derived from scratch each time.
 - **Endpoint:** `bedrock-runtime`
 - **What it is:** an inference profile that pools capacity across all AWS regions
   worldwide. Requests can land in any region in the pool.
-- **Priority:** this is AWS's *preferred* path for customers, not a fallback or secondary
-  option. Global and regional CRIS (below) are both first-class targets for this project.
+- **Priority:** AWS's preferred path. Global and regional CRIS are both primary targets for
+  this project.
 
 ### 2. Regional / geo CRIS (cross-region inference, regional pool)
 
@@ -24,16 +23,14 @@ correct mental model instead of being re-derived from scratch each time.
 - **Endpoint:** `bedrock-runtime`
 - **What it is:** an inference profile that pools capacity across a smaller set of regions
   within one geography (e.g. all US regions), rather than worldwide.
-- **Priority:** alongside global CRIS, this is also a primary/focus path for this project —
-  not secondary to global, just narrower in scope.
+- **Priority:** primary, alongside global CRIS, with a narrower pool.
 
 ### 3. Mantle (bare model ID, alternate endpoint)
 
 - **ID form:** the bare model ID with no region or CRIS prefix — e.g.
   `anthropic.claude-sonnet-5`. In this repo, requested via `--backend mantle`.
-- **Endpoint:** `bedrock-mantle` — a **separate endpoint entirely** from
-  `bedrock-runtime`. It is not a variant of runtime; it is a different service surface with
-  its own request/response shape (Anthropic Messages API, OpenAI Responses API, etc.,
+- **Endpoint:** `bedrock-mantle`, a separate endpoint from `bedrock-runtime` with its own
+  request and response shape (Anthropic Messages API, OpenAI Responses API, and so on,
   depending on the model).
 - **Priority:** secondary/optional for this project's purposes. Use it only when a model
   requires it or when explicitly testing the mantle backend.
@@ -48,14 +45,14 @@ correct mental model instead of being re-derived from scratch each time.
   entries that map to a bare model ID on the default runtime backend: `nova-lite-sr`
   (`amazon.nova-lite-v1:0`, kept specifically to enforce per-region quotas), `glm-5`
   (`zai.glm-5`, which has no CRIS profile), `nemotron-3-super-120b` and `minimax-m2-5`.
-  It's a real, distinct fourth case — not a variant of mantle just because both use a bare
-  model ID. The endpoint (`bedrock-runtime` vs `bedrock-mantle`) is what actually
-  distinguishes them, not the ID shape.
+  It shares the bare ID shape with mantle; the endpoint (`bedrock-runtime` vs
+  `bedrock-mantle`) is what tells them apart.
 
 ## AWS quota-name patterns
 
-Each of the four paths has its own Service Quotas entry, with a distinct naming pattern
-(verified against real account quota data, not assumed from documentation):
+Each of the four paths has its own Service Quotas entry. Quota names differ between AWS
+documentation pages and change over time; `scripts/get_bedrock_quotas.py` matches them by
+substring from `ListServiceQuotas`. Treat the patterns below as examples:
 
 | Path | Quota name pattern |
 |---|---|
@@ -79,8 +76,7 @@ underlying base model directly, via `models[].modelArn` on each profile. But a `
 profile and a `us.X` profile (or `eu.X`, `apac.X`, etc.) that both resolve to the same base
 model `X` are **two distinct inference profiles**, each carrying its own separate quota.
 
-This is expected and correct, not a data-quality problem. When processing inference-profile
-or quota data:
+This is expected. When processing inference-profile or quota data:
 
 - Never dedupe or merge two profiles just because `models[].modelArn` shows the same base
   model underneath. A shared base model is normal — it's the same underlying model exposed
@@ -115,14 +111,5 @@ If you're matching quota data or inference profiles against `MODEL_MAP` entries,
 what `MODEL_MAP` lists, and don't expand that matching to cover these models just because
 their data is present in the same account-level results.
 
-## Priority summary
-
-For this project's purposes:
-
-- **Focus (primary):** global CRIS and regional/geo CRIS, both on `bedrock-runtime`. Global
-  is AWS's preferred customer path; regional is an equally valid, narrower-pooled
-  alternative. Neither is a fallback for the other — they're two flavors of the same
-  priority tier.
-- **Secondary/optional:** mantle and on-demand. These are supported where a model requires
-  them, but they are not the default target when adding new models or reconciling quota
-  data against `MODEL_MAP`.
+Mantle and on-demand are supported where a model requires them, but they are not the default
+target when adding new models or reconciling quota data against `MODEL_MAP`.

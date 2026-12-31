@@ -4,6 +4,20 @@
 
 > Adapted from the published AWS Builder Center article "Building a Resilient Inference Engine is Essential for GenAI Workloads" by Ryan Sachs, Nick McCord, and Alex Moening (AWS). Figures are reproduced from the published article.
 
+> **Editor's note (2026-12-15).** The body below matches the published article. Corrections:
+>
+> - The 1,000-request burst test ran on Amazon Nova Lite (`amazon.nova-lite-v1:0`, 4M TPM), not
+>   Nova 2 Lite ([`testing/results.md`](testing/results.md) §6.1).
+> - Sonnet 5 retry/jitter throttles were 10,401 (72.54% of 14,338 attempts; see the Appendix), not
+>   10,041.
+> - The Sonnet 5 direct row lists 5 runs, but its mean input (6,626,781) is the total divided by 4.
+>   Over 5 runs the mean is 5,301,425 and the shaper's gain is +88.1%, not +50.5%. The run count
+>   could not be confirmed from the data in this repository.
+> - GPT-5.6 Luna measured 1.29M oTPM (1,290,757), so "1.3M", not "1.2M".
+> - The Step Functions `StartExecution` default quota is 300/s refill with a 1,300 bucket
+>   (us-east-1). The 1,500/s figure was a raised quota on the test account, not the default.
+> - The solution is now open source in this repository.
+
 ## Introduction
 
 In Part 1, we explained why traditional retry patterns fail for Amazon Bedrock workloads and introduced proactive rate limiting as the alternative. At that time, we hypothesized that exponential backoff with jitter creates feedback loops which amplify failures. In this post, we put the theory to the test.
